@@ -1088,9 +1088,40 @@ $("#repo-form").addEventListener("submit", async event => {
 $("#user-form").addEventListener("submit", async event => {
   event.preventDefault();
   const form = event.currentTarget, value = filters(form);
-  const user = { login: value.login, poll_interval: value.poll_interval, discover_repositories: form.elements.discover_repositories.checked, authenticated_events: form.elements.authenticated_events.checked, exclude_repositories: [] };
-  const ok = await updateConfig(config => config.users.push(user), "Person added.");
-  if (ok) form.reset();
+  const submit = $("button[type=submit]", form);
+  const autoAddFriends = form.elements.auto_add_friends.checked;
+  const payload = { login: value.login, poll_interval: value.poll_interval, discover_repositories: form.elements.discover_repositories.checked, authenticated_events: form.elements.authenticated_events.checked, auto_add_friends: autoAddFriends };
+  submit.disabled = true;
+  const previousLabel = submit.textContent;
+  submit.textContent = autoAddFriends ? "Checking friends…" : "Adding…";
+  try {
+    const result = await request("/api/targets/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const parts = ["Person added."];
+    const added = asArray(result.added_friends);
+    if (added.length) {
+      const preview = added.slice(0, 5).join(", ") + (added.length > 5 ? " +" + (added.length - 5) + " more" : "");
+      parts.push("Also added " + added.length + " " + (added.length === 1 ? "friend" : "friends") + " (" + preview + ").");
+    } else if (result.skipped_popular) {
+      parts.push("Skipped friend check (100+ followers/following).");
+    } else if (result.rate_limited) {
+      parts.push("GitHub API rate limit reached before friends could be checked.");
+    } else if (result.friend_error) {
+      parts.push("Could not check friends (" + result.friend_error + ").");
+    } else if (autoAddFriends && result.already_tracked && !result.checked_friends) {
+      parts.push("All friends are already tracked.");
+    }
+    if (added.length && result.rate_limited) parts.push("Stopped early due to GitHub API rate limit.");
+    else if (result.truncated) parts.push("Stopped early after reaching the friend lookup limit.");
+    parts.push("Changes apply while the archiver is running. Existing archive data is retained.");
+    notice(parts.join(" "));
+    form.reset();
+    await loadTargets();
+  } catch (error) {
+    notice("Could not save configuration: " + friendlyError(error), true);
+  } finally {
+    submit.disabled = false;
+    submit.textContent = previousLabel;
+  }
 });
 $("#user-search").setAttribute("role", "combobox");
 $("#user-search").setAttribute("aria-autocomplete", "list");
