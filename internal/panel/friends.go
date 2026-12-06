@@ -19,8 +19,8 @@ const (
 	maxUnpopularConnections = 100
 	// maxFriendChecks caps unauthenticated profile lookups during a single run.
 	maxFriendChecks = 40
-	// friendLookupTimeout bounds how long interactive friend checks wait on GitHub API calls.
-	friendLookupTimeout = 15 * time.Second
+	// friendLookupTimeout bounds how long interactive friend checks wait on GitHub HTML fetches.
+	friendLookupTimeout = 30 * time.Second
 )
 
 var (
@@ -282,7 +282,7 @@ func (p *Server) checkFriendsHandler(w http.ResponseWriter, r *http.Request) {
 
 	timeout := friendLookupTimeout
 	if req.All && len(targets) > 1 {
-		timeout = 30 * time.Second
+		timeout = 60 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
@@ -427,7 +427,7 @@ func (p *Server) runScheduledFriendCheck(ctx context.Context) {
 	if err != nil || len(v.Users) == 0 {
 		return
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	_, _ = p.checkFriendsForUsers(runCtx, v.Users, v.Users, true)
 }
