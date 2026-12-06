@@ -91,11 +91,11 @@ func TestAddUserAutoAddsUnpopularFriendsAndInheritsSettings(t *testing.T) {
 		t.Fatalf("expected 4 users, got %+v", c.Users)
 	}
 	// Verify alice and inherited settings on bob and Carol.
-	if c.Users[1].Login != "alice" || !c.Users[1].DiscoverRepositories || !c.Users[1].AuthenticatedEvents {
+	if c.Users[1].Login != "alice" || !c.Users[1].DiscoverRepositories || !c.Users[1].AuthenticatedEvents || c.Users[1].AutoAdded {
 		t.Fatalf("unexpected primary user: %+v", c.Users[1])
 	}
 	for _, friend := range c.Users[2:] {
-		if !friend.DiscoverRepositories || friend.AuthenticatedEvents || friend.PollInterval.String() != "15m0s" {
+		if !friend.DiscoverRepositories || friend.AuthenticatedEvents || !friend.AutoAdded || friend.PollInterval.String() != "15m0s" {
 			t.Fatalf("unexpected inherited settings on friend: %+v", friend)
 		}
 	}
@@ -275,7 +275,12 @@ func TestCheckFriendsSingleAndAllExistingUsers(t *testing.T) {
 		t.Fatalf("single check resp: %+v", resp)
 	}
 
-	// Check all existing users (now includes alice, dave, bob -> should add erin from dave)
+	// Single check on auto-added user bob is rejected
+	if w := request(t, p, http.MethodPost, "/api/targets/users/friends", "localhost:8765", "http://localhost:8765", `{"login":"bob"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("auto-added user check: got %d", w.Code)
+	}
+
+	// Check all existing users (skips auto-added bob, checks only alice and dave -> adds erin from dave)
 	w = request(t, p, http.MethodPost, "/api/targets/users/friends", "localhost:8765", "http://localhost:8765", `{"all":true}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("all check: %d %s", w.Code, w.Body.String())
@@ -284,7 +289,7 @@ func TestCheckFriendsSingleAndAllExistingUsers(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.CheckedUsers != 3 || !reflect.DeepEqual(resp.AddedFriends, []string{"erin"}) {
+	if resp.CheckedUsers != 2 || !reflect.DeepEqual(resp.AddedFriends, []string{"erin"}) {
 		t.Fatalf("all check resp: %+v", resp)
 	}
 
@@ -296,10 +301,10 @@ func TestCheckFriendsSingleAndAllExistingUsers(t *testing.T) {
 		t.Fatalf("expected 4 users, got %+v", c.Users)
 	}
 	// bob inherited alice's discover_repositories and poll_interval; erin inherited dave's defaults
-	if c.Users[2].Login != "bob" || !c.Users[2].DiscoverRepositories || c.Users[2].PollInterval.String() != "10m0s" {
+	if c.Users[2].Login != "bob" || !c.Users[2].DiscoverRepositories || !c.Users[2].AutoAdded || c.Users[2].PollInterval.String() != "10m0s" {
 		t.Fatalf("unexpected bob config: %+v", c.Users[2])
 	}
-	if c.Users[3].Login != "erin" || c.Users[3].DiscoverRepositories {
+	if c.Users[3].Login != "erin" || c.Users[3].DiscoverRepositories || !c.Users[3].AutoAdded {
 		t.Fatalf("unexpected erin config: %+v", c.Users[3])
 	}
 }
@@ -326,6 +331,9 @@ func TestDailyScheduledFriendCheckRespects24HourPeriod(t *testing.T) {
 	fetchGitHubUserFriends = func(_ context.Context, _ *github.Client, login string, _, _ bool) ([]string, error) {
 		if strings.EqualFold(login, "alice") {
 			return aliceFriends, nil
+		}
+		if strings.EqualFold(login, "bob") {
+			t.Fatal("auto-added user bob should never be scanned as a starter")
 		}
 		return []string{}, nil
 	}
@@ -362,5 +370,93 @@ func TestDailyScheduledFriendCheckRespects24HourPeriod(t *testing.T) {
 	}
 	if len(c.Users) != 3 || c.Users[2].Login != "carol" {
 		t.Fatalf("expected carol added after 24h, got %+v", c.Users)
+	}
+}
+
+func TestFriendSettingsAndDepthLimit(t *testing.T) {
+	p, path := newTestPanelForFriends(t, "users:\n  - login: existing\n")
+
+	oldProfile, oldFriends := fetchGitHubUserProfile, fetchGitHubUserFriends
+	t.Cleanup(func() {
+		fetchGitHubUserProfile = oldProfile
+		fetchGitHubUserFriends = oldFriends
+	})
+
+	// Default settings
+	w := request(t, p, http.MethodGet, "/api/targets/users/friend-settings", "localhost:8765", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("get settings: %d %s", w.Code, w.Body.String())
+	}
+	var got friendScanSettings
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got != defaultFriendScanSettings() {
+		t.Fatalf("defaults: %+v", got)
+	}
+
+	// Invalid settings rejected
+	if w := request(t, p, http.MethodPut, "/api/targets/users/friend-settings", "localhost:8765", "http://localhost:8765", `{"max_connections":100,"max_depth":5,"max_checks":40}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid depth accepted: %d", w.Code)
+	}
+
+	// Set max_connections=50, max_depth=2, max_checks=20
+	w = request(t, p, http.MethodPut, "/api/targets/users/friend-settings", "localhost:8765", "http://localhost:8765", `{"max_connections":50,"max_depth":2,"max_checks":20}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("put settings: %d %s", w.Code, w.Body.String())
+	}
+
+	// Graph: alice (depth 0) -> bob (depth 1) -> carol (depth 2) -> dave (should NOT be reached at depth 2)
+	// Also alice -> medium (60 connections >= 50 -> skipped!)
+	profiles := map[string]github.UserProfile{
+		"alice":  {Login: "alice", Type: "User", Followers: 5, Following: 5},
+		"bob":    {Login: "bob", Type: "User", Followers: 5, Following: 5},
+		"carol":  {Login: "carol", Type: "User", Followers: 5, Following: 5},
+		"dave":   {Login: "dave", Type: "User", Followers: 5, Following: 5},
+		"medium": {Login: "medium", Type: "User", Followers: 30, Following: 30},
+	}
+	fetchGitHubUserProfile = func(_ context.Context, _ *github.Client, login string) (github.UserProfile, error) {
+		return profiles[strings.ToLower(login)], nil
+	}
+	fetchGitHubUserFriends = func(_ context.Context, _ *github.Client, login string, _, _ bool) ([]string, error) {
+		switch strings.ToLower(login) {
+		case "alice":
+			return []string{"bob", "medium"}, nil
+		case "bob":
+			return []string{"carol"}, nil
+		case "carol":
+			t.Fatal("depth-2 user carol should not be scanned when max_depth=2")
+			return nil, nil
+		default:
+			return []string{}, nil
+		}
+	}
+
+	w = request(t, p, http.MethodPost, "/api/targets/users", "localhost:8765", "http://localhost:8765", `{"login":"alice","auto_add_friends":true}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("add alice: %d %s", w.Code, w.Body.String())
+	}
+	var resp addUserResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(resp.AddedFriends, []string{"bob", "carol"}) {
+		t.Fatalf("unexpected added friends: %+v", resp)
+	}
+
+	c, err := config.LoadForEditing(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Users) != 4 {
+		t.Fatalf("expected 4 users, got %+v", c.Users)
+	}
+	if c.Users[2].Login != "bob" || c.Users[2].AutoAddedDepth != 1 || c.Users[3].Login != "carol" || c.Users[3].AutoAddedDepth != 2 {
+		t.Fatalf("unexpected depths: %+v", c.Users)
+	}
+
+	// Depth-2 user carol is rejected as starter when max_depth=2
+	if w := request(t, p, http.MethodPost, "/api/targets/users/friends", "localhost:8765", "http://localhost:8765", `{"login":"carol"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("depth-2 user should be rejected: %d", w.Code)
 	}
 }

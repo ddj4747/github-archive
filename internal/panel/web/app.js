@@ -397,22 +397,36 @@ function renderTargets() {
   text("#repo-count", number(repos.length) + " shown");
   state.targetMore = Boolean(targets.has_more);
   pageButton("target", state.targetOffset, state.targetMore, targetPageSize);
+  const friendSettings = state.friendSettings || { max_connections: 100, max_depth: 1, max_checks: 40 };
   const userList = $("#configured-users"), userFocus = captureListFocus(userList); clear(userList);
   const matchingUsers = asArray(targets.users).map(target => users.find(user => same(user.login, target.login)) || target);
   if (!matchingUsers.length) showState(userList, "No people match this filter.");
   for (const user of matchingUsers) {
+    const depth = user.auto_added_depth || (user.auto_added ? 1 : 0);
     const row = node("div", "target-row");
     row.dataset.rowKey = user.login;
     const icon = node("div", "target-icon", "◎"); icon.setAttribute("aria-hidden", "true");
     const body = node("div", "target-body");
-    body.append(node("div", "row-title", user.login), node("div", "row-subtitle", [user.discover_repositories ? "Repository discovery" : "Public activity", user.authenticated_events ? "Authenticated events" : "", user.poll_interval || "Default interval"].filter(Boolean).join(" · ")));
-    const actions = node("div", "target-actions"); actions.append(action("Check friends", () => checkFriends({ login: user.login })), action("View log", () => viewLog({ login: user.login }, user.login)), action("Edit", () => editTarget("user", user)), action("Remove", () => removeUser(user), true));
+    body.append(node("div", "row-title", user.login), node("div", "row-subtitle", [depth > 0 ? "Auto-added (depth " + depth + ")" : "", user.discover_repositories ? "Repository discovery" : "Public activity", user.authenticated_events ? "Authenticated events" : "", user.poll_interval || "Default interval"].filter(Boolean).join(" · ")));
+    const actions = node("div", "target-actions");
+    if (depth < friendSettings.max_depth) actions.append(action("Check friends", () => checkFriends({ login: user.login })));
+    actions.append(action("View log", () => viewLog({ login: user.login }, user.login)), action("Edit", () => editTarget("user", user)), action("Remove", () => removeUser(user), true));
     row.append(icon, body, actions); userList.append(row);
   }
   fitPeoplePage();
   restoreListFocus(userList, userFocus);
+  renderFriendSettings(friendSettings);
   const form = $("#settings-form");
   for (const name of ["token_env", "poll_interval", "data_root"]) $("[name=" + name + "]", form).value = config[name] || "";
+}
+function renderFriendSettings(settings) {
+  const form = $("#friend-settings-form");
+  if (!form || form.contains(document.activeElement)) return;
+  form.elements.max_connections.value = settings.max_connections;
+  form.elements.max_depth.value = settings.max_depth;
+  form.elements.max_checks.value = settings.max_checks;
+  const label = $("#auto-add-friends-label");
+  if (label) label.textContent = "Also track less-popular friends (<" + number(settings.max_connections) + " followers + following, depth " + settings.max_depth + ")";
 }
 function fitPeoplePage() {
   const list = $("#configured-users");
@@ -438,7 +452,7 @@ async function loadTargets(quiet = false) {
   const form = $("#target-filters"), user = $("#target-user-filter");
   try {
     const params = { ...filters(form), user_q: user.value.trim(), limit: targetPageSize, offset: state.targetOffset, user_limit: peopleLookahead, user_offset: state.userOffset };
-    const [targets, config] = await Promise.all([request("/api/targets?" + query(params)), request("/api/config")]);
+    const [targets, config, friendSettings] = await Promise.all([request("/api/targets?" + query(params)), request("/api/config"), request("/api/targets/users/friend-settings").catch(() => state.friendSettings || { max_connections: 100, max_depth: 1, max_checks: 40 })]);
     if (requestID !== state.targetRequest) return false;
     const emptyRepoPage = params.offset > 0 && !asArray(targets.repositories).length;
     const emptyUserPage = params.user_offset > 0 && !asArray(targets.users).length;
@@ -447,7 +461,7 @@ async function loadTargets(quiet = false) {
       if (emptyUserPage) { state.userOffset = 0; state.userPageStarts = []; }
       return loadTargets(quiet);
     }
-    state.targets = targets; state.config = config; renderTargets(); return true;
+    state.targets = targets; state.config = config; state.friendSettings = friendSettings; renderTargets(); return true;
   } catch (error) {
     if (requestID !== state.targetRequest) return false;
     if (!quiet) for (const selector of ["#overview-repos", "#configured-repos", "#configured-users"]) showState($(selector), "Could not load targets: " + friendlyError(error), true);
@@ -1169,6 +1183,23 @@ $("#user-search").setAttribute("aria-controls", "user-search-results");
 $("#user-search").setAttribute("aria-expanded", "false");
 $("#user-search-results").setAttribute("role", "listbox");
 $("#check-all-friends").addEventListener("click", event => checkFriends({ all: true }, event.currentTarget));
+$("#friend-settings-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const payload = {
+    max_connections: Number.parseInt(form.elements.max_connections.value, 10),
+    max_depth: Number.parseInt(form.elements.max_depth.value, 10),
+    max_checks: Number.parseInt(form.elements.max_checks.value, 10)
+  };
+  try {
+    const saved = await request("/api/targets/users/friend-settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    state.friendSettings = saved;
+    renderTargets();
+    notice("Friend scan limits saved.");
+  } catch (error) {
+    notice("Could not save friend scan limits: " + friendlyError(error), true);
+  }
+});
 setupTargetControls();
 new ResizeObserver(fitPeoplePage).observe($("#configured-users"));
 setupRecentRefs();

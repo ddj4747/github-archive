@@ -48,6 +48,8 @@ type user struct {
 	PollInterval        string   `json:"poll_interval" yaml:"poll_interval,omitempty"`
 	Discover            bool     `json:"discover_repositories" yaml:"discover_repositories,omitempty"`
 	Authenticated       bool     `json:"authenticated_events" yaml:"authenticated_events,omitempty"`
+	AutoAdded           bool     `json:"auto_added,omitempty" yaml:"auto_added,omitempty"`
+	AutoAddedDepth      int      `json:"auto_added_depth,omitempty" yaml:"auto_added_depth,omitempty"`
 	ExcludeRepositories []string `json:"exclude_repositories" yaml:"exclude_repositories,omitempty"`
 }
 type configView struct {
@@ -136,6 +138,7 @@ func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) 
 	mux.HandleFunc("/api/targets", p.targets)
 	mux.HandleFunc("/api/targets/users", p.addUserHandler)
 	mux.HandleFunc("/api/targets/users/friends", p.checkFriendsHandler)
+	mux.HandleFunc("/api/targets/users/friend-settings", p.friendSettingsHandler)
 	mux.HandleFunc("/api/log", p.log)
 	mux.HandleFunc("/api/search/users", p.searchUsers)
 	mux.HandleFunc("/api/repository/history", p.repositoryHistory)
@@ -251,7 +254,7 @@ func view(c config.Config) configView {
 	}
 	for _, u := range c.Users {
 		exclusions := append([]string{}, u.ExcludeRepositories...)
-		v.Users = append(v.Users, user{u.Login, "", u.DiscoverRepositories, u.AuthenticatedEvents, exclusions})
+		v.Users = append(v.Users, user{u.Login, "", u.DiscoverRepositories, u.AuthenticatedEvents, u.AutoAdded, u.AutoAddedDepth, exclusions})
 	}
 	return v
 }

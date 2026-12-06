@@ -48,6 +48,8 @@ type userConfig struct {
 	PollInterval         duration `yaml:"poll_interval"`
 	DiscoverRepositories bool     `yaml:"discover_repositories"`
 	AuthenticatedEvents  bool     `yaml:"authenticated_events"`
+	AutoAdded            bool     `yaml:"auto_added"`
+	AutoAddedDepth       int      `yaml:"auto_added_depth"`
 	ExcludeRepositories  []string `yaml:"exclude_repositories"`
 }
 type fileConfig struct {
@@ -164,7 +166,15 @@ func load(path string) (Config, error) {
 			}
 			excluded[key] = true
 		}
-		c.Users = append(c.Users, model.User{Login: u.Login, PollInterval: d, DiscoverRepositories: u.DiscoverRepositories, AuthenticatedEvents: u.AuthenticatedEvents, ExcludeRepositories: u.ExcludeRepositories})
+		if u.AutoAddedDepth < 0 {
+			return Config{}, fmt.Errorf("invalid auto_added_depth")
+		}
+		autoAdded := u.AutoAdded || u.AutoAddedDepth > 0
+		autoDepth := u.AutoAddedDepth
+		if autoAdded && autoDepth == 0 {
+			autoDepth = 1
+		}
+		c.Users = append(c.Users, model.User{Login: u.Login, PollInterval: d, DiscoverRepositories: u.DiscoverRepositories, AuthenticatedEvents: u.AuthenticatedEvents, AutoAdded: autoAdded, AutoAddedDepth: autoDepth, ExcludeRepositories: u.ExcludeRepositories})
 	}
 	return c, nil
 }

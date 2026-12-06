@@ -30,6 +30,8 @@ type User struct {
 	PollInterval         time.Duration
 	DiscoverRepositories bool
 	AuthenticatedEvents  bool
+	AutoAdded            bool
+	AutoAddedDepth       int
 	ExcludeRepositories  []string
 }
 

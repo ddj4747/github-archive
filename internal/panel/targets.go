@@ -94,9 +94,11 @@ func (p *Server) targets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type userTarget struct {
-		Login         string `json:"login"`
-		Discover      bool   `json:"discover_repositories"`
-		Authenticated bool   `json:"authenticated_events"`
+		Login          string `json:"login"`
+		Discover       bool   `json:"discover_repositories"`
+		Authenticated  bool   `json:"authenticated_events"`
+		AutoAdded      bool   `json:"auto_added,omitempty"`
+		AutoAddedDepth int    `json:"auto_added_depth,omitempty"`
 	}
 	users := []userTarget{}
 	userLimit, userOffset := pageBounds(q.Get("user_limit"), q.Get("user_offset"))
@@ -106,7 +108,7 @@ func (p *Server) targets(w http.ResponseWriter, r *http.Request) {
 				userOffset--
 				continue
 			}
-			users = append(users, userTarget{u.Login, u.DiscoverRepositories, u.AuthenticatedEvents})
+			users = append(users, userTarget{u.Login, u.DiscoverRepositories, u.AuthenticatedEvents, u.AutoAdded, u.AutoAddedDepth})
 			if len(users) > userLimit {
 				break
 			}

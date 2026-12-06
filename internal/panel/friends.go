@@ -15,10 +15,19 @@ import (
 )
 
 const (
-	// maxUnpopularConnections is the exclusive threshold for followers + following.
-	maxUnpopularConnections = 100
-	// maxFriendChecks caps unauthenticated profile lookups during a single run.
-	maxFriendChecks = 40
+	defaultMaxConnections = 100
+	defaultMaxDepth       = 1
+	defaultMaxChecks      = 40
+
+	minMaxConnections = 1
+	maxMaxConnections = 10000
+	minMaxDepth       = 1
+	maxMaxDepth       = 3
+	minMaxChecks      = 1
+	maxMaxChecks      = 500
+
+	friendSettingsFeed = "panel:friend_scan_settings"
+
 	// friendLookupTimeout bounds how long interactive friend checks wait on GitHub HTML fetches.
 	friendLookupTimeout = 30 * time.Second
 )
@@ -31,6 +40,105 @@ var (
 	friendCheckPeriod       = 24 * time.Hour
 	friendNow               = time.Now
 )
+
+type friendScanSettings struct {
+	MaxConnections int `json:"max_connections"`
+	MaxDepth       int `json:"max_depth"`
+	MaxChecks      int `json:"max_checks"`
+}
+
+func defaultFriendScanSettings() friendScanSettings {
+	return friendScanSettings{
+		MaxConnections: defaultMaxConnections,
+		MaxDepth:       defaultMaxDepth,
+		MaxChecks:      defaultMaxChecks,
+	}
+}
+
+func validateFriendScanSettings(s friendScanSettings) error {
+	if s.MaxConnections < minMaxConnections || s.MaxConnections > maxMaxConnections {
+		return errors.New("max_connections must be between 1 and 10000")
+	}
+	if s.MaxDepth < minMaxDepth || s.MaxDepth > maxMaxDepth {
+		return errors.New("max_depth must be between 1 and 3")
+	}
+	if s.MaxChecks < minMaxChecks || s.MaxChecks > maxMaxChecks {
+		return errors.New("max_checks must be between 1 and 500")
+	}
+	return nil
+}
+
+func (p *Server) friendSettings(ctx context.Context) friendScanSettings {
+	def := defaultFriendScanSettings()
+	var raw string
+	err := p.db.QueryRowContext(ctx, `SELECT cursor FROM poll_cursors WHERE feed=?`, friendSettingsFeed).Scan(&raw)
+	if err != nil || raw == "" {
+		return def
+	}
+	var s friendScanSettings
+	if err := json.Unmarshal([]byte(raw), &s); err != nil || validateFriendScanSettings(s) != nil {
+		return def
+	}
+	return s
+}
+
+func (p *Server) saveFriendSettings(ctx context.Context, s friendScanSettings) error {
+	if err := validateFriendScanSettings(s); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	_, err = p.db.ExecContext(ctx, `INSERT INTO poll_cursors(feed,cursor) VALUES(?,?) ON CONFLICT(feed) DO UPDATE SET cursor=excluded.cursor`, friendSettingsFeed, string(raw))
+	return err
+}
+
+func (p *Server) friendSettingsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		jsonReply(w, p.friendSettings(r.Context()))
+		return
+	}
+	if r.Method != http.MethodPut {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if ct := r.Header.Get("Content-Type"); ct != "application/json" && !strings.HasPrefix(ct, "application/json;") {
+		http.Error(w, "JSON required", http.StatusUnsupportedMediaType)
+		return
+	}
+	var s friendScanSettings
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&s); err != nil {
+		http.Error(w, "invalid settings", http.StatusBadRequest)
+		return
+	}
+	var extra any
+	if dec.Decode(&extra) != io.EOF {
+		http.Error(w, "invalid settings", http.StatusBadRequest)
+		return
+	}
+	if err := validateFriendScanSettings(s); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := p.saveFriendSettings(r.Context(), s); err != nil {
+		http.Error(w, "cannot save settings", http.StatusInternalServerError)
+		return
+	}
+	jsonReply(w, s)
+}
+
+func userDepth(u user) int {
+	if u.AutoAddedDepth > 0 {
+		return u.AutoAddedDepth
+	}
+	if u.AutoAdded {
+		return 1
+	}
+	return 0
+}
 
 type addUserRequest struct {
 	Login          string `json:"login"`
@@ -149,8 +257,10 @@ func (p *Server) addUserHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	existing[strings.ToLower(req.Login)] = true
 
+	settings := p.friendSettings(r.Context())
 	resp := addUserResponse{Login: req.Login, AddedFriends: []string{}}
 	candidates := []user{}
+	completed := []string{}
 	source := user{
 		Login:        req.Login,
 		PollInterval: req.PollInterval,
@@ -158,14 +268,25 @@ func (p *Server) addUserHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.AutoAddFriends {
-		ctx, cancel := context.WithTimeout(r.Context(), friendLookupTimeout)
+		timeout := friendLookupTimeout
+		if settings.MaxDepth > 1 {
+			timeout = 60 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		client, err := github.NewPublic()
 		if err != nil {
 			resp.FriendError = "could not initialize GitHub client"
 		} else {
-			remaining := maxFriendChecks
-			p.discoverUnpopularFriends(ctx, client, source, existing, &remaining, &candidates, &resp)
+			remaining := settings.MaxChecks
+			bfsResp := p.expandFriendsBFS(ctx, client, []user{source}, existing, settings, &remaining, &candidates, &completed)
+			resp.SkippedPopular = bfsResp.SkippedPopular > 0 && bfsResp.CheckedUsers == 1
+			resp.RateLimited = bfsResp.RateLimited
+			resp.Truncated = bfsResp.Truncated
+			resp.FriendError = bfsResp.FriendError
+			resp.CheckedFriends = bfsResp.CheckedFriends
+			resp.AlreadyTracked = bfsResp.AlreadyTracked
+			resp.SkippedFriends = bfsResp.SkippedFriends
 		}
 	}
 
@@ -215,10 +336,7 @@ func (p *Server) addUserHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := friendNow().UTC()
-	if req.AutoAddFriends && !resp.RateLimited && !resp.Truncated && resp.FriendError == "" {
-		p.markFriendChecked(r.Context(), req.Login, now)
-	}
-	for _, login := range addedFriends {
+	for _, login := range completed {
 		p.markFriendChecked(r.Context(), login, now)
 	}
 
@@ -257,6 +375,8 @@ func (p *Server) checkFriendsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	settings := p.friendSettings(r.Context())
+
 	p.mu.Lock()
 	v, err := p.configView()
 	p.mu.Unlock()
@@ -266,28 +386,38 @@ func (p *Server) checkFriendsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var targets []user
 	if req.All {
-		targets = append([]user(nil), v.Users...)
-	} else {
 		for _, u := range v.Users {
-			if strings.EqualFold(u.Login, req.Login) {
-				targets = []user{u}
+			if userDepth(u) < settings.MaxDepth {
+				targets = append(targets, u)
+			}
+		}
+	} else {
+		var found *user
+		for i := range v.Users {
+			if strings.EqualFold(v.Users[i].Login, req.Login) {
+				found = &v.Users[i]
 				break
 			}
 		}
-		if len(targets) == 0 {
+		if found == nil {
 			http.Error(w, "person not found", http.StatusNotFound)
 			return
 		}
+		if userDepth(*found) >= settings.MaxDepth {
+			http.Error(w, "person is already at the configured scan depth limit", http.StatusBadRequest)
+			return
+		}
+		targets = []user{*found}
 	}
 
 	timeout := friendLookupTimeout
-	if req.All && len(targets) > 1 {
+	if (req.All && len(targets) > 1) || settings.MaxDepth > 1 {
 		timeout = 60 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	resp, err := p.checkFriendsForUsers(ctx, targets, v.Users, false)
+	resp, err := p.checkFriendsForUsers(ctx, targets, v.Users, settings, false)
 	if err != nil {
 		http.Error(w, "cannot save configuration", http.StatusInternalServerError)
 		return
@@ -295,7 +425,7 @@ func (p *Server) checkFriendsHandler(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, resp)
 }
 
-func (p *Server) checkFriendsForUsers(ctx context.Context, targets, allConfigured []user, respectSchedule bool) (checkFriendsResponse, error) {
+func (p *Server) checkFriendsForUsers(ctx context.Context, targets, allConfigured []user, settings friendScanSettings, respectSchedule bool) (checkFriendsResponse, error) {
 	resp := checkFriendsResponse{AddedFriends: []string{}}
 	if len(targets) == 0 {
 		return resp, nil
@@ -306,20 +436,11 @@ func (p *Server) checkFriendsForUsers(ctx context.Context, targets, allConfigure
 		return resp, nil
 	}
 
-	existing := make(map[string]bool, len(allConfigured))
-	for _, u := range allConfigured {
-		existing[strings.ToLower(u.Login)] = true
-	}
-
-	remaining := maxFriendChecks
-	candidates := []user{}
-	completedLogins := []string{}
 	now := friendNow().UTC()
-
+	var queue []user
 	for _, target := range targets {
-		if ctx.Err() != nil {
-			resp.Truncated = true
-			break
+		if userDepth(target) >= settings.MaxDepth {
+			continue
 		}
 		if respectSchedule {
 			last, err := p.lastFriendCheck(ctx, target.Login)
@@ -327,30 +448,21 @@ func (p *Server) checkFriendsForUsers(ctx context.Context, targets, allConfigure
 				continue
 			}
 		}
-		var userResp addUserResponse
-		p.discoverUnpopularFriends(ctx, client, target, existing, &remaining, &candidates, &userResp)
-		resp.CheckedUsers++
-		resp.CheckedFriends += userResp.CheckedFriends
-		resp.AlreadyTracked += userResp.AlreadyTracked
-		resp.SkippedFriends += userResp.SkippedFriends
-		if userResp.SkippedPopular {
-			resp.SkippedPopular++
-		}
-		if userResp.FriendError != "" && resp.FriendError == "" {
-			resp.FriendError = userResp.FriendError
-		}
-		if userResp.RateLimited {
-			resp.RateLimited = true
-			break
-		}
-		if userResp.Truncated {
-			resp.Truncated = true
-			break
-		}
-		if userResp.FriendError == "" {
-			completedLogins = append(completedLogins, target.Login)
-		}
+		queue = append(queue, target)
 	}
+	if len(queue) == 0 {
+		return resp, nil
+	}
+
+	existing := make(map[string]bool, len(allConfigured))
+	for _, u := range allConfigured {
+		existing[strings.ToLower(u.Login)] = true
+	}
+
+	remaining := settings.MaxChecks
+	candidates := []user{}
+	completedLogins := []string{}
+	resp = p.expandFriendsBFS(ctx, client, queue, existing, settings, &remaining, &candidates, &completedLogins)
 
 	addedFriends := []string{}
 	if len(candidates) > 0 {
@@ -388,10 +500,63 @@ func (p *Server) checkFriendsForUsers(ctx context.Context, targets, allConfigure
 	for _, login := range completedLogins {
 		p.markFriendChecked(ctx, login, markAt)
 	}
-	for _, login := range addedFriends {
-		p.markFriendChecked(ctx, login, markAt)
-	}
 	return resp, nil
+}
+
+func (p *Server) expandFriendsBFS(ctx context.Context, client *github.Client, initial []user, existing map[string]bool, settings friendScanSettings, remainingChecks *int, candidates *[]user, completedLogins *[]string) checkFriendsResponse {
+	resp := checkFriendsResponse{AddedFriends: []string{}}
+	queue := append([]user(nil), initial...)
+	scanned := make(map[string]bool, len(initial))
+
+	for len(queue) > 0 {
+		if ctx.Err() != nil {
+			resp.Truncated = true
+			break
+		}
+		target := queue[0]
+		queue = queue[1:]
+		depth := userDepth(target)
+		if depth >= settings.MaxDepth {
+			continue
+		}
+		key := strings.ToLower(target.Login)
+		if scanned[key] {
+			continue
+		}
+		scanned[key] = true
+
+		beforeCount := len(*candidates)
+		var userResp addUserResponse
+		p.discoverUnpopularFriends(ctx, client, target, depth+1, existing, settings, remainingChecks, candidates, &userResp)
+		resp.CheckedUsers++
+		resp.CheckedFriends += userResp.CheckedFriends
+		resp.AlreadyTracked += userResp.AlreadyTracked
+		resp.SkippedFriends += userResp.SkippedFriends
+		if userResp.SkippedPopular {
+			resp.SkippedPopular++
+		}
+		if userResp.FriendError != "" && resp.FriendError == "" {
+			resp.FriendError = userResp.FriendError
+		}
+		if userResp.RateLimited {
+			resp.RateLimited = true
+			break
+		}
+		if userResp.Truncated {
+			resp.Truncated = true
+			break
+		}
+		if userResp.FriendError == "" {
+			*completedLogins = append(*completedLogins, target.Login)
+		}
+		// Queue newly discovered friends for the next hop if within scan depth.
+		if depth+1 < settings.MaxDepth {
+			for _, friend := range (*candidates)[beforeCount:] {
+				queue = append(queue, friend)
+			}
+		}
+	}
+	return resp
 }
 
 func (p *Server) runDailyFriendChecks(ctx context.Context) {
@@ -427,12 +592,13 @@ func (p *Server) runScheduledFriendCheck(ctx context.Context) {
 	if err != nil || len(v.Users) == 0 {
 		return
 	}
+	settings := p.friendSettings(ctx)
 	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	_, _ = p.checkFriendsForUsers(runCtx, v.Users, v.Users, true)
+	_, _ = p.checkFriendsForUsers(runCtx, v.Users, v.Users, settings, true)
 }
 
-func (p *Server) discoverUnpopularFriends(ctx context.Context, client *github.Client, source user, existing map[string]bool, remainingChecks *int, candidates *[]user, resp *addUserResponse) {
+func (p *Server) discoverUnpopularFriends(ctx context.Context, client *github.Client, source user, nextDepth int, existing map[string]bool, settings friendScanSettings, remainingChecks *int, candidates *[]user, resp *addUserResponse) {
 	profile, err := fetchGitHubUserProfile(ctx, client, source.Login)
 	if err != nil {
 		if isRateLimitError(err) {
@@ -442,7 +608,7 @@ func (p *Server) discoverUnpopularFriends(ctx context.Context, client *github.Cl
 		}
 		return
 	}
-	if profile.Followers+profile.Following >= maxUnpopularConnections {
+	if profile.Followers+profile.Following >= settings.MaxConnections {
 		resp.SkippedPopular = true
 		return
 	}
@@ -484,13 +650,15 @@ func (p *Server) discoverUnpopularFriends(ctx context.Context, client *github.Cl
 			resp.SkippedFriends++
 			continue
 		}
-		if fp.Followers+fp.Following < maxUnpopularConnections {
+		if fp.Followers+fp.Following < settings.MaxConnections {
 			existing[key] = true
 			*candidates = append(*candidates, user{
 				Login:               fp.Login,
 				PollInterval:        source.PollInterval,
 				Discover:            source.Discover,
 				Authenticated:       false,
+				AutoAdded:           true,
+				AutoAddedDepth:      nextDepth,
 				ExcludeRepositories: []string{},
 			})
 		} else {
