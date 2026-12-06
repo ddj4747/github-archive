@@ -189,32 +189,101 @@ Replace `../archive.bundle` and `COMMIT_ID` with the actual bundle path and
 commit ID. To restore just one snapshot, extract its ZIP and follow that
 project's own installation instructions.
 
+### Commit users and email history
+
+The **Commit users** tab lists GitHub pushers and Git author/committer identities
+found in your archive. Expand a row to see its email list, recorded names,
+author/committer roles, repositories, commit counts, and first/last dates.
+Search by username, name, email, or repository; the identity-type filter
+separates GitHub pushers from Git identities.
+
+Background workers backfill retained history and index new changes through a
+durable queue. Completed commits are tracked independently from credential
+scanning, so existing archives are indexed without resetting secret findings.
+Identity metadata is retained in `archive.sqlite`; clearing `credentials.sqlite`
+does not clear email history. The panel displays the index but does not run
+indexing workers itself.
+
+Git author/committer names and emails are unverified claims. A GitHub user can
+push somebody else's commits: the emails listed for a **GitHub pusher** are
+emails observed in commits they pushed, not proof that they own those addresses.
+Git identities are grouped by exact email, not by display name; email spelling
+and case variants remain visible. Name-only evidence is kept separately and may
+represent unrelated people. Counts use distinct repository/commit pairs, so a
+commit retained in two repositories counts twice. Dates come from commit
+metadata or archived events, with evidence sources shown on each card. No
+remote email validation or profile scraping is performed.
+
+“Ever” means the history retained by this archive: local mirrors, preserved old
+tips, and archived push events. Commits never captured locally or in an event
+cannot be reconstructed. A missing mirror or unavailable object is retried
+without erasing previously indexed identities.
+
 ### Credential scanning
 
 The collector runs two background credential-scanning workers independently
 of its polling loop. A durable SQLite queue receives repository work from
-archived events and ref changes. On startup, it also backfills older archived
+archived events and ref changes. Findings, scan queue, completed-commit tracking,
+and precision reviews are stored in `<data_root>/credentials.sqlite`, separately
+from events and ref history in `<data_root>/archive.sqlite`. Under the default
+Docker setup these are `data/credentials.sqlite` and `data/archive.sqlite`.
+On startup, it also backfills older archived
 repositories. Completed repository/commit pairs are recorded so they are not
 scanned again after new events or restarts.
 
+Existing credential tables in `archive.sqlite` are moved automatically on
+first open by the updated collector or panel. The destination is committed
+before the old tables are removed; restarts can safely finish an interrupted
+migration. Existing findings and completed scans are retained, and event
+history and polling cursors are not reset. Upgrade both services together.
+A small repository-notification outbox stays in the activity database so
+committed events cannot lose their scan requests.
+
 Open **Credentials** to see potential leaks grouped by repository, with the
-commit, file, line, secret type, and expandable value. Owner, repository, and
-text filters apply before pagination. The tab refreshes automatically and
+commit, file, line, secret type, and expandable value. Identical findings at
+the same file/line across commits are combined, with a matching-commit count.
+Owner, repository, and text filters apply before pagination. The tab refreshes
+automatically and
 shows queued, running, and failed work. The collector must be running to scan;
-the panel only reads the results.
+the panel browses the results and applies the current precision rules to older findings.
 
 Scanning reads local retained Git history, including preservation refs, and
 does not execute archived code, download additional repositories, or validate
 credentials against external services. Findings are heuristic and can include
-examples or false positives. Actual values are stored in the local archive
-database, not application logs.
+examples or false positives. Actual values are stored in `credentials.sqlite`,
+not application logs.
 
-Detection covers secret-named assignments, common GitHub/AWS/Google/Stripe/
-Slack/OpenAI/npm/GitLab tokens, private keys, and database connection strings.
-Nonempty `.env` and `.env.*` files (including example files) are also captured
-as file-level findings, regardless of variable names, as are common netrc,
-npm, PyPI, Git, AWS, and Docker credential config files. File-level values
-larger than 64 KiB are retained as a partial preview and remain incomplete.
+Detection covers literal secret assignments, common GitHub/AWS/Google/Stripe/
+Slack/OpenAI/npm/GitLab tokens, private keys, and credential-bearing database
+connection strings. It ignores code references, function calls, booleans,
+placeholders, environment-variable interpolation, and other low-confidence
+values. `.env` variants and common credential config files are inspected for
+credential contents; their names alone do not prove a leak. Conservative
+heuristics can miss short, weak, or unusual secrets.
+
+Existing findings are reclassified locally without rereading commits. Review
+decisions are versioned metadata; raw findings and scanned-commit records are
+preserved. Low-confidence candidates are hidden by default. Select **Show
+filtered candidates** to inspect them and their filtering reasons.
+To review a standalone credential database, use:
+
+```powershell
+go run -mod=readonly ./cmd/github-archive-review-credentials -database 'C:\path\credentials.sqlite' -dry-run
+go run -mod=readonly ./cmd/github-archive-review-credentials -database 'C:\path\credentials.sqlite'
+```
+
+These commands report counts only, never credential values. The second adds
+review annotations; it does not delete archived findings or reset scan progress.
+The command also accepts older standalone archive files that still contain
+the legacy credential tables.
+
+To start credential scanning over, stop the collector and panel, remove only
+`credentials.sqlite` and any accompanying `credentials.sqlite-wal` and
+`credentials.sqlite-shm` files, then restart both services. Known repositories
+are queued again automatically. Keep `archive.sqlite` and the mirror directories:
+they contain the activity history and source objects needed for the rescan.
+Normal backups and moves should include the complete data directory, including
+both databases and their SQLite sidecars.
 
 Reads are bounded to 4 MiB per blob, 64 MiB and 100,000 entries per commit.
 Unsupported submodule/LFS payloads, oversized inputs, missing mirrors, and Git

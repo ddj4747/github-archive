@@ -27,8 +27,10 @@
 | Target model and config | `internal/model/{target,history}.go`, `internal/config/config.go`, `config.example.yaml` | Strict YAML keys, validated path segments, case-insensitive deduplication, explicit intervals, absolute resolved data root. `Load` requires the configured environment variable; `LoadForEditing` lets the panel validate settings without reading the secret. |
 | GitHub requests | `internal/github/client.go`, `event_fetch.go`, `event.go`, `{repo,user,authenticated_user,discovery,search}.go` | HTTP and JSON parsing stay in this package. Pin the API origin, cap response bodies at 2 MiB and event pages at 10, stop at the saved cursor, and avoid logging secrets. An ETag is safe to reuse only for its persisted cursor. Honor GitHub polling and rate-limit headers without blocking unrelated targets. |
 | Collector | `internal/poll/{loop,schedule,repo,user,authenticated_user,discovery}.go` | Cancellation, error and panic isolation, serial polling, bounded waits, transactional cursor advancement, and per-target logs. |
-| Credential scanner | `internal/secretscan/`, `internal/store/credentials.go` | Durable repository queue and commit deduplication, startup backfill, local-only bounded Git reads, retryable failures, and atomic findings/completion. Keep secret values out of logs. Workers belong to the collector lifecycle, not the panel. |
-| Archive schema and store | `internal/store/{schema,store}.go` | DDL belongs in `schema.go`. The schema is additive and idempotent. Use WAL, a busy timeout, and one SQLite connection per handle. Call `sqlite.StrictPragmas(true)` immediately before opening each database handle. Use a plain filename or one SQL statement per `_pragma` parameter. |
+| Credential scanner | `internal/secretscan/`, `internal/store/{credentials,credential_storage}.go` | Scanner queue, findings, and commit deduplication live in `credentials.sqlite`. Main-archive event/ref transactions write a repository outbox, then a retry-safe bridge transfers work to the scanner queue. Backfill, bounded local Git reads, and atomic findings/completion stay intact. Keep values out of logs. Workers belong to the collector lifecycle, not the panel. |
+| Credential precision | `internal/credentialrules/`, `internal/store/credential_reviews.go` | Share versioned acceptance rules between new scans and old finding reviews. Preserve raw rows and commit markers. Review annotations/watermarks are derived and resumable; never log the input values. The standalone review command accepts an existing SQLite file. |
+| Commit identities | `internal/commitindex/`, `internal/store/commit_users*.go`, `internal/panel/commit_users.go` | Independent collector-owned background queue/backfill indexes retained commit author/committer fields and archived push attribution in `archive.sqlite`. Keep Git identity claims separate from GitHub event pushers. No inference of email ownership, no remote enrichment, no dependency on credential scan markers. Preserve aliases, emails, repository provenance, roles, dates, and idempotent retry behavior. |
+| Archive schema and store | `internal/store/{schema,store}.go` | DDL belongs in `schema.go`. Archive schema changes are additive and idempotent; the credential relocation explicitly moves legacy tables using copy/commit/verify/drop. Use WAL, a busy timeout, and one SQLite connection per handle. Call `sqlite.StrictPragmas(true)` immediately before opening each database handle. Use a plain filename or one SQL statement per `_pragma` parameter. |
 | Git history | `internal/mirror/{remote,fetch,refs,recovery}.go` | Use system Git with explicit heads/tags refspecs and no pruning. Compare against the remote snapshot, since stale local refs are intentionally retained. Pin replaced/deleted old tips, check objects locally, and preserve Git config backups during conservative mirror recovery. |
 | Panel and auth | `internal/panel/panel.go`, `cmd/github-archive-panel/main.go` | Register routes here. Keep local host, peer address, and write origin checks. Docker bridge mode is explicit. The trusted origin is an exact HTTPS origin behind Caddy. Target edits validate and replace the config atomically. |
 | Lists, filters, exports | `internal/panel/{query,filters,targets,activity_dates,recent_refs,ref_tip_dates}.go` | Query the archived data and paginate. Use the same filters and sort for lists and exports. An actual observation, matching push, and tip commit time are distinct timestamp sources. |
@@ -46,6 +48,14 @@ Paths below are relative to the resolved data root.
   observation times and `ref_tip_dates` caches dates derived from local Git
   objects for historical rows. Derived times must never masquerade as actual
   observations.
+- `credentials.sqlite` holds credential findings, completed scan markers,
+  queue state, precision reviews, and scanner migration metadata. The archive
+  retains only a repository/generation notification outbox for transactional
+  event delivery. Existing legacy credential tables are copied and committed
+  into the scanner database before their main-archive tables are removed.
+  Migration is idempotent; do not rely on attached WAL databases being
+  crash-atomic. Removing only the scanner database while both services are
+  stopped must requeue known repositories without changing archive cursors.
 - Repo event scope/feed: `repo:owner/name` / `repo-events:owner/name`. User
   event scope/feed: `user:login` / `user-events:login`. The authenticated
   user feed has a separate cursor. Ref feed: `refs:owner/name`. Preserve the
@@ -73,6 +83,14 @@ Paths below are relative to the resolved data root.
 - `/api/credentials` lists local secret findings with repository and text
   filters, pagination, and scanner queue counts. The Credentials tab displays
   values as text inside expandable findings; it never validates them remotely.
+  `grouped=1` collapses identical locations across commits; `include_suppressed=1`
+  exposes filtered candidates with fixed reason codes. Both options apply
+  before pagination, and the per-commit response remains the API default.
+- `/api/commit-users` powers the Commit users tab with search, identity-type
+  filtering, and pagination before expanding each user's complete email list.
+  Pushers aggregate emails in commits they pushed, not emails proven to belong
+  to them. Git identities are grouped independently by email, not display name.
+  The panel only reads this index; the collector performs historical backfill.
 - `/api/event-state` and `/api/ref-state` resolve historical commits from
   archived records. A repository can be opened even when an event does not
   identify a commit. Avoid guessing that the current tip was the state at

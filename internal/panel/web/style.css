@@ -52,3 +52,18 @@
 .credential-finding > p { margin-top: 12px; }
 .credential-value { max-height: 250px; user-select: text; }
 @media (max-width: 420px) { .topbar .live-status { display: none; } }
+.commit-user { padding: 18px 22px; border-top: 1px solid var(--line); min-width: 0; }
+.commit-user summary { cursor: pointer; overflow-wrap: anywhere; }
+.commit-user summary .kind { margin-left: 12px; }
+.commit-user summary .row-subtitle { display: block; margin-left: 17px; }
+.commit-user summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.commit-user > p { margin-top: 12px; }
+.commit-user-emails { list-style: none; margin: 14px 0; padding: 0; }
+.commit-user-emails li { padding: 10px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.commit-user-emails code { color: var(--green); font-size: 13px; user-select: text; }
+.commit-user-repos { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; }
+.commit-user-repos .repo-link { color: var(--accent); font-size: 12px; }
+@media (max-width: 650px) {
+  .commit-user { padding: 16px; }
+  .commit-user summary .kind { display: table; margin: 8px 0; }
+}

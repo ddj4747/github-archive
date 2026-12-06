@@ -1,8 +1,12 @@
 package store
 
-import "database/sql"
+import (
+	"context"
+	"database/sql"
+)
 
-// Apply creates the append-only archive schema, if needed.
+// Apply creates the archive schema. Credential contents live only in the
+// separate database; this database retains a repository-only durable outbox.
 func Apply(db *sql.DB) error {
 	statements := []string{
 		`CREATE TABLE IF NOT EXISTS activity_events (scope TEXT NOT NULL, event_id TEXT NOT NULL, event_type TEXT NOT NULL, login TEXT NOT NULL, repo_owner TEXT NOT NULL, repo_name TEXT NOT NULL, at TEXT NOT NULL, raw TEXT NOT NULL, PRIMARY KEY(scope, event_id))`,
@@ -28,6 +32,75 @@ func Apply(db *sql.DB) error {
 		`CREATE TABLE IF NOT EXISTS poll_cursors (feed TEXT NOT NULL PRIMARY KEY, cursor TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS discovered_repositories (owner TEXT NOT NULL COLLATE NOCASE, name TEXT NOT NULL COLLATE NOCASE, source_login TEXT NOT NULL COLLATE NOCASE, last_polled TEXT NOT NULL, PRIMARY KEY(owner, name))`,
 		`CREATE INDEX IF NOT EXISTS discovered_repositories_schedule ON discovered_repositories(source_login, last_polled, owner, name)`,
+		`CREATE TABLE IF NOT EXISTS archive_metadata (name TEXT PRIMARY KEY)`,
+		`CREATE TABLE IF NOT EXISTS credential_outbox (
+			owner TEXT NOT NULL COLLATE NOCASE, name TEXT NOT NULL COLLATE NOCASE,
+			generation INTEGER NOT NULL DEFAULT 1,
+			dispatched_generation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner,name)
+		)`,
+		`CREATE INDEX IF NOT EXISTS ref_changes_credential_old_roots ON ref_changes(owner COLLATE NOCASE,name COLLATE NOCASE,old_sha)`,
+		`CREATE INDEX IF NOT EXISTS ref_changes_credential_new_roots ON ref_changes(owner COLLATE NOCASE,name COLLATE NOCASE,new_sha)`,
+		`DROP TRIGGER IF EXISTS credential_event_enqueue`,
+		`DROP TRIGGER IF EXISTS credential_ref_enqueue`,
+		`DROP TRIGGER IF EXISTS credential_discovered_enqueue`,
+		`CREATE TRIGGER credential_event_enqueue AFTER INSERT ON activity_events
+			WHEN NEW.repo_owner <> '' AND NEW.repo_name <> ''
+			BEGIN
+				INSERT INTO credential_outbox(owner,name) VALUES(NEW.repo_owner,NEW.repo_name)
+				ON CONFLICT(owner,name) DO UPDATE SET generation=generation+1;
+			END`,
+		`CREATE TRIGGER credential_ref_enqueue AFTER INSERT ON ref_changes
+			BEGIN
+				INSERT INTO credential_outbox(owner,name) VALUES(NEW.owner,NEW.name)
+				ON CONFLICT(owner,name) DO UPDATE SET generation=generation+1;
+			END`,
+		`CREATE TRIGGER credential_discovered_enqueue AFTER INSERT ON discovered_repositories
+			BEGIN
+				INSERT INTO credential_outbox(owner,name) VALUES(NEW.owner,NEW.name)
+				ON CONFLICT(owner,name) DO UPDATE SET generation=generation+1;
+			END`,
+	}
+	ctx := context.Background()
+	tx, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Close()
+	if _, err := tx.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	defer tx.ExecContext(ctx, `ROLLBACK`)
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	var seeded int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM archive_metadata WHERE name='credential_outbox_v1'`).Scan(&seeded); err != nil {
+		return err
+	}
+	if seeded == 0 {
+		for _, statement := range []string{
+			`INSERT OR IGNORE INTO credential_outbox(owner,name) SELECT repo_owner,repo_name FROM activity_events WHERE repo_owner<>'' AND repo_name<>''`,
+			`INSERT OR IGNORE INTO credential_outbox(owner,name) SELECT owner,name FROM ref_changes`,
+			`INSERT OR IGNORE INTO credential_outbox(owner,name) SELECT owner,name FROM discovered_repositories`,
+			`INSERT INTO archive_metadata(name) VALUES('credential_outbox_v1')`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = tx.ExecContext(ctx, `COMMIT`)
+	if err != nil {
+		return err
+	}
+	tx.Close()
+	return applyCommitUserSchema(db)
+}
+
+func applyCredentialSchema(db *sql.DB) error {
+	for _, statement := range []string{
 		`CREATE TABLE IF NOT EXISTS credential_queue (
 			owner TEXT NOT NULL COLLATE NOCASE, name TEXT NOT NULL COLLATE NOCASE,
 			generation INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'pending',
@@ -46,35 +119,32 @@ func Apply(db *sql.DB) error {
 			PRIMARY KEY(owner,name,sha,path,line,kind,value)
 		)`,
 		`CREATE TABLE IF NOT EXISTS credential_migrations (version INTEGER PRIMARY KEY)`,
-		`CREATE INDEX IF NOT EXISTS ref_changes_credential_old_roots ON ref_changes(owner COLLATE NOCASE,name COLLATE NOCASE,old_sha)`,
-		`CREATE INDEX IF NOT EXISTS ref_changes_credential_new_roots ON ref_changes(owner COLLATE NOCASE,name COLLATE NOCASE,new_sha)`,
-		`CREATE TRIGGER IF NOT EXISTS credential_event_enqueue AFTER INSERT ON activity_events
-			WHEN NEW.repo_owner <> '' AND NEW.repo_name <> ''
-			BEGIN
-				INSERT INTO credential_queue(owner,name) VALUES(NEW.repo_owner,NEW.repo_name)
-				ON CONFLICT(owner,name) DO UPDATE SET generation=generation+1,
-					state=CASE WHEN state='running' THEN state ELSE 'pending' END, retry_at=0;
-			END`,
-		`CREATE TRIGGER IF NOT EXISTS credential_ref_enqueue AFTER INSERT ON ref_changes
-			BEGIN
-				INSERT INTO credential_queue(owner,name) VALUES(NEW.owner,NEW.name)
-				ON CONFLICT(owner,name) DO UPDATE SET generation=generation+1,
-					state=CASE WHEN state='running' THEN state ELSE 'pending' END, retry_at=0;
-			END`,
-		`CREATE TRIGGER IF NOT EXISTS credential_discovered_enqueue AFTER INSERT ON discovered_repositories
-			BEGIN INSERT OR IGNORE INTO credential_queue(owner,name) VALUES(NEW.owner,NEW.name); END`,
-		// Backfill is SQL-only: retained history never has to fit in Go memory.
-		// Its marker is written last, so interruption repeats only idempotent work.
-		`INSERT OR IGNORE INTO credential_queue(owner,name)
-			SELECT repo_owner,repo_name FROM activity_events WHERE repo_owner<>'' AND repo_name<>''
-			AND NOT EXISTS(SELECT 1 FROM credential_migrations WHERE version=1)`,
-		`INSERT OR IGNORE INTO credential_queue(owner,name) SELECT owner,name FROM ref_changes
-			WHERE NOT EXISTS(SELECT 1 FROM credential_migrations WHERE version=1)`,
-		`INSERT OR IGNORE INTO credential_queue(owner,name) SELECT owner,name FROM discovered_repositories
-			WHERE NOT EXISTS(SELECT 1 FROM credential_migrations WHERE version=1)`,
-		`INSERT OR IGNORE INTO credential_migrations(version) VALUES(1)`,
+		`CREATE TABLE IF NOT EXISTS credential_storage_migrations (name TEXT PRIMARY KEY)`,
+		`CREATE TABLE IF NOT EXISTS credential_dispatches (
+			owner TEXT NOT NULL COLLATE NOCASE, name TEXT NOT NULL COLLATE NOCASE,
+			generation INTEGER NOT NULL, PRIMARY KEY(owner,name)
+		)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			return err
+		}
 	}
-	for _, statement := range statements {
+	return applyCredentialReviewSchema(db)
+}
+
+// Reviews are derived annotations. Never delete or rewrite archived findings
+// when a detector's precision rules change.
+func applyCredentialReviewSchema(db *sql.DB) error {
+	for _, statement := range []string{
+		`CREATE TABLE IF NOT EXISTS credential_reviews (
+			kind TEXT NOT NULL, path TEXT NOT NULL, value TEXT NOT NULL,
+			version INTEGER NOT NULL, accepted INTEGER NOT NULL, reason TEXT NOT NULL,
+			PRIMARY KEY(kind,path,value,version)
+		)`,
+		`CREATE TABLE IF NOT EXISTS credential_review_progress (
+			version INTEGER PRIMARY KEY, last_rowid INTEGER NOT NULL
+		)`,
+	} {
 		if _, err := db.Exec(statement); err != nil {
 			return err
 		}

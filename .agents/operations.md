@@ -12,13 +12,22 @@ The normal local setup is Docker Compose. The base services are `archive`
 | `config.example.yaml` | Versioned template. |
 | `config.yaml` | Local settings for host runs such as StartArchive.ps1. |
 | `archive-config/config.yaml` | Active Docker settings. The panel's target edits write this file and the worker reloads valid changes. |
-| `data/` | Active Docker archive. Contains the SQLite database and sidecars, Git mirrors, snapshots, and logs. |
+| `data/` | Active Docker archive. Contains `archive.sqlite` for events/history, `credentials.sqlite` for scanner data, their SQLite sidecars, Git mirrors, snapshots, and logs. |
 | `compose.yaml`, `Dockerfile` | Local build and runtime definition. |
 | `compose.remote.yaml`, `Caddyfile` | Opt-in HTTPS and authentication on a separate server with a domain. Follow DOCKER.md. |
 
 There should be one collector for an archive. Do not start a host worker
 while Docker already owns that archive. Do not copy an active SQLite file
 alone, delete history to clear a fault, or point a test instance at `data/`.
+Upgrades move legacy credential tables into `credentials.sqlite` on open;
+upgrade both services together. For a credential-only reset, stop both services,
+delete only `credentials.sqlite` and its `-wal`/`-shm` sidecars, and restart
+the existing containers. The collector backfills scan work from the retained
+activity archive and local mirrors. Never delete `archive.sqlite` to reset scans.
+The commit-user/email index is historical metadata inside `archive.sqlite`,
+independent of credential scans. Rebuild and restart both services after adding
+the feature; only the collector runs its backfill workers. A newly opened tab
+can initially be empty while older retained history is indexed.
 
 ## Check before changing a running service
 

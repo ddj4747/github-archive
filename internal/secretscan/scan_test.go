@@ -82,7 +82,7 @@ func runJob(t *testing.T, root string, db *store.Store) string {
 func TestRetainedHistoryBackfillRestartAndDedup(t *testing.T) {
 	root, mirror, db := testMirror(t)
 	ctx := context.Background()
-	blob := testBlob(t, mirror, []byte("PUBLIC=not-a-credential\nDATABASE_PASSWORD=fixture-password\n"))
+	blob := testBlob(t, mirror, []byte("PUBLIC=not-a-credential\nDATABASE_PASSWORD=orchard-saffron-velvet-92\n"))
 	binary := testBlob(t, mirror, []byte("\x00fixture\x00ghp_abcdefghijklmnopqrstuvwxyz0123456789\x00"))
 	tree := "100644 blob " + blob + "\t.env.production.local\x00"
 	first := testCommit(t, mirror, tree, "")
@@ -138,7 +138,7 @@ func TestRetainedHistoryBackfillRestartAndDedup(t *testing.T) {
 
 func TestPartialOversizedSymlinkSubmoduleAndLFS(t *testing.T) {
 	root, mirror, db := testMirror(t)
-	secret := testBlob(t, mirror, []byte("api_key=fixture-secret\n"))
+	secret := testBlob(t, mirror, []byte("api_key='orchard-saffron-velvet-92'\n"))
 	oversized := testBlob(t, mirror, bytes.Repeat([]byte("x"), maxBlobBytes+1))
 	lfs := testBlob(t, mirror, []byte("version https://git-lfs.github.com/spec/v1\noid sha256:fixture\nsize 999\n"))
 	parent := testCommit(t, mirror, "100644 blob "+secret+"\t.env\x00", "")
@@ -162,7 +162,7 @@ func TestPartialOversizedSymlinkSubmoduleAndLFS(t *testing.T) {
 		t.Fatalf("partial: total=%d commits=%d queue=%+v err=%v", page.Total, page.ScannedCommits, page.Queue, err)
 	}
 	for _, finding := range page.Items {
-		if finding.Path == "symlink" && finding.Value != "fixture-secret" {
+		if finding.Path == "symlink" && finding.Value != "orchard-saffron-velvet-92" {
 			t.Fatal("symlink was not scanned as plain data")
 		}
 	}
@@ -170,7 +170,7 @@ func TestPartialOversizedSymlinkSubmoduleAndLFS(t *testing.T) {
 
 func TestUnpinnedRefAncestryAndMissingMirrorRetry(t *testing.T) {
 	root, mirror, db := testMirror(t)
-	blob := testBlob(t, mirror, []byte("client_secret=fixture\n"))
+	blob := testBlob(t, mirror, []byte("client_secret=orchard-saffron-velvet-92\n"))
 	first := testCommit(t, mirror, "100644 blob "+blob+"\t.env\x00", "")
 	tip := testCommit(t, mirror, "100644 blob "+blob+"\t.env\x00", first)
 	// No refs at all: only the archived transition roots this ancestry.
@@ -285,11 +285,11 @@ func TestReaderCancelsBlockedGitAndDropsInheritedGitOverrides(t *testing.T) {
 }
 
 func TestDetectKindsLinesAndBounds(t *testing.T) {
-	data := []byte("# fixture\nexport DATABASE_PASSWORD='fixture password'\n" +
-		`const config = {"api_key": "fixture-inline"};` + "\n" +
-		"postgresql://user:fixture@localhost/db\n" +
+	data := []byte("# fixture\nexport DATABASE_PASSWORD='orchard saffron velvet 92'\n" +
+		`const config = {"api_key": "orchard-saffron-velvet-92"};` + "\n" +
+		"postgresql://user:orchard-saffron-velvet-92@localhost/db\n" +
 		"AKIAABCDEFGHIJKLMNOP\nAIza" + strings.Repeat("a", 35) + "\n" +
-		"-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-key-body\n-----END OPENSSH PRIVATE KEY-----\n")
+		"-----BEGIN OPENSSH PRIVATE KEY-----\nb3JjaGFyZC1zYWZmcm9uLXZlbHZldC05Mg==\n-----END OPENSSH PRIVATE KEY-----\n")
 	findings, err := Detect(".env.production", data)
 	if err != nil {
 		t.Fatal(err)
@@ -297,7 +297,7 @@ func TestDetectKindsLinesAndBounds(t *testing.T) {
 	kinds := map[string]bool{}
 	for _, finding := range findings {
 		kinds[finding.Kind] = true
-		if finding.Value == "fixture password" && finding.Line != 2 {
+		if finding.Value == "orchard saffron velvet 92" && finding.Line != 2 {
 			t.Fatal("incorrect line")
 		}
 	}
@@ -312,7 +312,7 @@ func TestDetectKindsLinesAndBounds(t *testing.T) {
 	if _, err := Detect("key", []byte("-----BEGIN PRIVATE KEY-----\ntruncated")); err == nil {
 		t.Fatal("truncated private key silently completed")
 	}
-	if _, err := Detect("many", bytes.Repeat([]byte("secret=fixture\n"), maxFindings+1)); err == nil {
+	if _, err := Detect("many.env", bytes.Repeat([]byte("secret=orchard-saffron-velvet-92\n"), maxFindings+1)); err == nil {
 		t.Fatal("finding limit silently completed")
 	}
 	if _, err := Detect(".env", []byte("password="+strings.Repeat("x", maxCredentialLen+1))); err == nil {

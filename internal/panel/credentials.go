@@ -19,7 +19,8 @@ func (p *Server) credentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, offset := paging(r)
-	page, err := store.QueryCredentials(p.db, owner, name, search, limit, offset)
+	page, err := store.QueryCredentialFindings(r.Context(), p.credentialDB, owner, name, search, limit, offset,
+		values.Get("grouped") == "1", values.Get("include_suppressed") == "1")
 	if err != nil {
 		http.Error(w, "cannot read credential findings", http.StatusInternalServerError)
 		return

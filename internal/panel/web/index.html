@@ -18,6 +18,7 @@
         <a href="#activity" data-route="activity"><span class="nav-icon">◷</span> Activity <span class="nav-count" id="nav-events">—</span></a>
         <a href="#refs" data-route="refs"><span class="nav-icon">⑂</span> Ref history</a>
         <a href="#credentials" data-route="credentials"><span class="nav-icon">⚿</span> Credentials</a>
+        <a href="#commit-users" data-route="commit-users"><span class="nav-icon">◎</span> Commit users</a>
         <a href="#targets" data-route="targets"><span class="nav-icon">⌘</span> Targets</a>
       </nav>
       <div class="sidebar-bottom" role="status" aria-live="polite"><span class="status-dot offline" id="worker-dot" aria-hidden="true"></span><span id="worker-label">Checking archiver<small id="worker-detail">Loading status…</small></span></div>
@@ -63,16 +64,31 @@
         <section class="page" id="page-credentials" aria-labelledby="credentials-title" hidden>
           <div class="page-heading"><div><div class="eyebrow">LOCAL SCANNER <span> / </span> FINDINGS</div><h1 id="credentials-title">Credentials<span class="heading-period">.</span></h1><p>Potential secrets found in retained repository history.</p></div></div>
           <div class="panel">
-            <div class="panel-foot">Background workers scan archived commits, including older history. Findings are heuristic, not verified credentials. Values are stored locally; expand a finding to view it.</div>
+            <div class="panel-foot">Background workers scan archived commits, including older history. Findings are heuristic, not verified credentials. Identical findings across commits are combined. Values are stored locally in <code>credentials.sqlite</code>; expand a finding to view it.</div>
             <p id="credential-status" class="credential-status" role="status" aria-live="polite">Loading scanner status…</p>
             <form id="credential-filter" class="filters">
               <label>Owner<input name="owner" placeholder="Repository owner" autocomplete="off"></label>
               <label>Repository<input name="name" placeholder="Repository name" autocomplete="off"></label>
               <label class="filter-grow">Search findings<input name="q" placeholder="Repository, file, or secret type" maxlength="500" autocomplete="off"></label>
+              <label class="check-label"><input type="checkbox" name="include_suppressed" value="1"> Show filtered candidates</label>
               <div class="date-filter-actions"><button class="button primary" type="submit">Apply filters</button><button class="button subtle" type="reset">Clear</button></div>
             </form>
             <div id="credential-list"><div class="state">Loading findings…</div></div>
             <div class="pagination"><span id="credential-page-label">Page 1</span><div><button class="button subtle" type="button" id="credential-prev" disabled>Previous</button><button class="button subtle" type="button" id="credential-next" disabled>Next</button></div></div>
+          </div>
+        </section>
+        <section class="page" id="page-commit-users" aria-labelledby="commit-users-title" hidden>
+          <div class="page-heading"><div><div class="eyebrow">RETAINED HISTORY <span> / </span> IDENTITIES</div><h1 id="commit-users-title">Commit users<span class="heading-period">.</span></h1><p>Names and emails recorded in archived commits, including older history.</p></div></div>
+          <div class="panel">
+            <div class="panel-foot">GitHub pushers and Git author/committer identities are shown separately. Emails in a user's pushed commits may belong to other people; Git identities are unverified claims. Coverage is limited to retained Git objects and archived push events, not a person's entire GitHub history.</div>
+            <p id="commit-user-status" class="credential-status" role="status" aria-live="polite">Loading index status…</p>
+            <form id="commit-user-filter" class="filters" role="search" aria-label="Search commit users">
+              <label class="filter-grow">Search users and emails<input name="q" placeholder="Username, email, name, or repository" maxlength="500" autocomplete="off"></label>
+              <label>Identity type<select name="kind"><option value="">All users and identities</option><option value="pusher">GitHub pushers</option><option value="identity">Git authors and committers</option></select></label>
+              <div class="date-filter-actions"><button class="button primary" type="submit">Apply filters</button><button class="button subtle" type="reset">Clear</button></div>
+            </form>
+            <div id="commit-user-list"><div class="state">Loading commit users…</div></div>
+            <div class="pagination"><span id="commit-user-page-label">Page 1</span><div><button class="button subtle" type="button" id="commit-user-prev" disabled>Previous</button><button class="button subtle" type="button" id="commit-user-next" disabled>Next</button></div></div>
           </div>
         </section>
         <section class="page" id="page-targets" aria-labelledby="targets-title" hidden><div class="page-heading"><div><div class="eyebrow">CONFIGURATION <span> / </span> WATCHLIST</div><h1 id="targets-title">Targets<span class="heading-period">.</span></h1><p>Choose which repositories and people to keep in your archive.</p></div><div class="hint-pill">Changes apply while the archiver is running</div></div>

@@ -30,6 +30,14 @@ local archive data in that directory. The directory containing
 the config is mounted, so the panel can save edits atomically and the worker
 can reload them. Do not add a token to the YAML.
 
+The shared data directory contains `archive.sqlite` for events and ref history
+and `credentials.sqlite` for credential findings, scan progress, reviews, and
+the scanner queue. No additional mount or configuration is needed. Older
+credential tables are migrated automatically when the updated service opens
+the archive. Stop both old services before this first upgrade, then start the
+updated collector and panel together. Keep the existing GitHub credential
+available when recreating the collector, as described below.
+
 For public targets no token is required. Optionally set `GITHUB_TOKEN` in the
 shell that runs Compose for private targets and higher API limits. The
 authenticated user feed is skipped when no token is available. Do not add a

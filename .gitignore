@@ -11,6 +11,8 @@
 /data/
 archive.sqlite
 archive.sqlite-*
+credentials.sqlite
+credentials.sqlite-*
 mirror.git/
 ref-snapshot
 archive.log
@@ -22,6 +24,7 @@ archive.log.[12]
 /dist/
 /github-archive
 /github-archive-panel
+/github-archive-review-credentials
 *.exe
 *.test
 *.bundle

@@ -7,8 +7,9 @@ const targetPageSize = 5;
 const peopleLookahead = 32;
 const searchIdleMs = 900;
 const state = { route: "overview", eventOffset: 0, refOffset: 0, targetOffset: 0, userOffset: 0, eventMore: false, refMore: false, targetMore: false, userMore: false, eventFilters: {}, refFilters: { sort: "newest" }, config: null, targets: null, repo: null, historyOffset: 0, historyMore: false, selectedSHA: "", sourcePath: "", sourceRequest: 0, searchRequest: 0, refreshing: false };
-const titles = { overview: "Overview", activity: "Activity", refs: "Ref history", credentials: "Credentials", targets: "Targets", repository: "Repository" };
+const titles = { overview: "Overview", activity: "Activity", refs: "Ref history", credentials: "Credentials", "commit-users": "Commit users", targets: "Targets", repository: "Repository" };
 Object.assign(state, { credentialOffset: 0, credentialFilters: {}, credentialRequest: 0 });
+Object.assign(state, { commitUserOffset: 0, commitUserFilters: {}, commitUserRequest: 0, commitUserMore: false, commitUserTyping: false });
 
 function node(tag, className, value) {
   const element = document.createElement(tag);
@@ -378,16 +379,108 @@ async function loadRefs(quiet = false) {
   pageButton("ref", state.refOffset, state.refMore);
   return true;
 }
+function commitUserRow(user) {
+  const details = node("details", "commit-user");
+  details.dataset.userKey = String(user.id || JSON.stringify([user.kind, user.login, user.name]));
+  const summary = node("summary"), title = node("span", "row-title", user.login || user.name || asArray(user.names)[0] || "Unnamed identity");
+  const emails = asArray(user.emails), pusher = user.kind === "pusher";
+  summary.append(title, node("span", "kind", pusher ? "GitHub pusher" : "Git identity"),
+    node("span", "row-subtitle", number(emails.length) + " emails · " + number(user.commits) + " commits · " + number(asArray(user.repositories).length) + " repositories"));
+  details.append(summary);
+  details.append(node("p", "row-subtitle", pusher ?
+    "Emails observed in commits this account pushed — not verified email ownership. Dates refer to archived pushes." :
+    "Unverified author/committer identity. Entries are grouped by exact email, not by display name. Dates come from commits or archived event evidence."));
+  const names = asArray(user.names);
+  if (names.length) details.append(node("p", "row-subtitle", "Recorded names: " + names.join(" · ")));
+  if (!pusher && !emails.length) details.append(node("p", "row-subtitle",
+    "Name-only evidence: matching names can represent unrelated people."));
+  const sourceNames = { git: "local Git metadata", event: "archived event metadata", push: "archived push" };
+  const sources = asArray(user.sources);
+  if (sources.length) details.append(node("p", "row-subtitle", "Evidence: " + sources.map(source => sourceNames[source] || source).join(" · ")));
+  if (user.first_seen || user.last_seen) details.append(node("p", "row-subtitle",
+    "First: " + compactTime(user.first_seen) + " · Last: " + compactTime(user.last_seen)));
+  const list = node("ul", "commit-user-emails");
+  for (const email of emails) {
+    const row = node("li"), address = node("code", "", email.email || "(No email recorded)");
+    row.append(address, node("div", "row-subtitle", [
+      asArray(email.roles).join(" / "), asArray(email.names).join(" · "), number(email.commits) + " commits"
+    ].filter(Boolean).join(" · ")));
+    if (email.first_seen || email.last_seen) row.append(node("div", "row-subtitle",
+      "First recorded: " + compactTime(email.first_seen) + " · Last recorded: " + compactTime(email.last_seen)));
+    list.append(row);
+  }
+  if (emails.length) details.append(list);
+  else details.append(node("p", "row-subtitle", "No email was recorded in the available metadata. Missing local objects may become available after a later fetch."));
+  const repos = node("div", "commit-user-repos");
+  for (const repo of asArray(user.repositories)) {
+    const [owner, name, extra] = String(repo).split("/");
+    if (owner && name && !extra) repos.append(repoLink({ owner, name }));
+  }
+  details.append(repos);
+  return details;
+}
+async function loadCommitUsers(quiet = false) {
+  if (quiet && state.commitUserTyping) return true;
+  const serial = ++state.commitUserRequest, offset = state.commitUserOffset, list = $("#commit-user-list");
+  list.setAttribute("aria-busy", "true");
+  if (!quiet) {
+    // Retain the cards during a refresh so expanded rows and keyboard focus survive.
+    if (!list.dataset.renderKey) showState(list, "Loading commit users…");
+    $("#commit-user-prev").disabled = true;
+    $("#commit-user-next").disabled = true;
+  }
+  try {
+    const result = await request("/api/commit-users?" + query({ ...state.commitUserFilters, limit: pageSize, offset }));
+    if (serial !== state.commitUserRequest || state.route !== "commit-users") return false;
+    const queue = result.queue || {}, items = asArray(result.items), key = JSON.stringify(items);
+    text("#commit-user-status", number(result.indexed_commits) + " commits indexed · " +
+      number(queue.pending) + " repositories queued · " + number(queue.running) + " running · " +
+      number(queue.failed) + " failed / awaiting retry");
+    if (list.dataset.renderKey !== key) {
+      const expanded = new Set($$("details[open]", list).map(el => el.dataset.userKey));
+      const active = document.activeElement?.closest("#commit-user-list summary")?.parentElement?.dataset.userKey;
+      clear(list);
+      if (!items.length) showState(list, "No commit users match. Background workers will backfill retained history while the collector is running.");
+      for (const user of items) {
+        const row = commitUserRow(user);
+        row.open = expanded.has(row.dataset.userKey);
+        list.append(row);
+      }
+      list.dataset.renderKey = key;
+      if (active) {
+        const replacement = $$(".commit-user", list).find(el => el.dataset.userKey === active);
+        if (replacement) $("summary", replacement).focus({ preventScroll: true });
+      }
+    }
+    text("#commit-user-page-label", "Page " + (Math.floor(offset / pageSize) + 1) + " · " + number(result.total) + " users / identities");
+    state.commitUserMore = offset + items.length < result.total;
+    $("#commit-user-prev").disabled = offset <= 0;
+    $("#commit-user-next").disabled = !state.commitUserMore;
+    list.setAttribute("aria-busy", "false");
+    return true;
+  } catch (error) {
+    if (serial === state.commitUserRequest && state.route === "commit-users") {
+      text("#commit-user-status", "Could not update commit users: " + friendlyError(error));
+      if (!quiet) showState(list, "Could not load commit users: " + friendlyError(error), true);
+      $("#commit-user-prev").disabled = offset <= 0;
+      $("#commit-user-next").disabled = true;
+      state.commitUserMore = false;
+      list.setAttribute("aria-busy", "false");
+    }
+    return false;
+  }
+}
 async function loadCredentials(quiet = false) {
   const serial = ++state.credentialRequest, offset = state.credentialOffset, list = $("#credential-list");
   if (!quiet) showState(list, "Loading findings…");
   try {
-    const result = await request("/api/credentials?" + query({ ...state.credentialFilters, limit: pageSize, offset }));
+    const result = await request("/api/credentials?" + query({ ...state.credentialFilters, grouped: 1, limit: pageSize, offset }));
     if (serial !== state.credentialRequest || state.route !== "credentials") return false;
     const queue = result.queue || {};
     text("#credential-status", number(result.scanned_commits) + " commits scanned · " +
       number(queue.pending) + " repositories queued · " + number(queue.running) + " running · " +
-      number(queue.failed) + " failed / awaiting retry");
+      number(queue.failed) + " failed / awaiting retry · " + number(result.suppressed || 0) +
+      (state.credentialFilters.include_suppressed ? " low-confidence candidates" : " low-confidence candidates hidden"));
     const items = asArray(result.items), key = JSON.stringify(items);
     if (list.dataset.renderKey !== key) {
       const expanded = new Set($$("details[open]", list).map(el => el.dataset.findingKey));
@@ -406,13 +499,16 @@ async function loadCredentials(quiet = false) {
           groups.set(repoKey, group); list.append(group);
         }
         const details = node("details", "credential-finding");
-        details.dataset.findingKey = JSON.stringify([finding.owner, finding.name, finding.sha, finding.path, finding.line, finding.kind, finding.value]);
+        details.dataset.findingKey = JSON.stringify([finding.owner, finding.name, finding.path, finding.line, finding.kind, finding.value]);
         details.open = expanded.has(details.dataset.findingKey);
         const summary = node("summary");
-        summary.append(node("strong", "", finding.kind || "Potential secret"),
-          node("span", "row-subtitle", finding.path + ":" + finding.line + " · " + String(finding.sha || "").slice(0, 12)));
-        const location = node("p", "row-subtitle", "Commit " + finding.sha);
+        const occurrences = Number(finding.occurrences) || 1;
+        summary.append(node("strong", "", String(finding.kind || "Potential secret").replaceAll("_", " ") + (finding.suppressed ? " · filtered" : "")),
+          node("span", "row-subtitle", finding.path + ":" + finding.line + " · " +
+            (occurrences > 1 ? number(occurrences) + " commits" : String(finding.sha || "").slice(0, 12))));
+        const location = node("p", "row-subtitle", (occurrences > 1 ? "One matching commit: " : "Commit ") + finding.sha);
         details.append(summary, location, node("pre", "credential-value", finding.value));
+        if (finding.suppressed) details.append(node("p", "row-subtitle", "Filtered: " + String(finding.suppression_reason || "low confidence").replaceAll("_", " ")));
         group.append(details);
       }
       list.dataset.renderKey = key;
@@ -1052,6 +1148,7 @@ function route() {
   if (state.route === "activity") { loadFilterOptions(); loadEvents(); }
   if (state.route === "refs") loadRefs();
   if (state.route === "credentials") loadCredentials();
+  if (state.route === "commit-users") loadCommitUsers();
   if (state.route === "targets") loadTargets();
   if (state.route === "repository") { loadHistory(); loadRepoChanges(); }
 }
@@ -1139,6 +1236,38 @@ $("#credential-filter").addEventListener("reset", () => {
 });
 $("#credential-prev").addEventListener("click", () => { state.credentialOffset = Math.max(0, state.credentialOffset - pageSize); loadCredentials(); });
 $("#credential-next").addEventListener("click", () => { state.credentialOffset += pageSize; loadCredentials(); });
+let commitUserSearchTimer;
+function applyCommitUserFilters() {
+  clearTimeout(commitUserSearchTimer);
+  state.commitUserTyping = false;
+  state.commitUserFilters = filters($("#commit-user-filter"));
+  state.commitUserOffset = 0;
+  loadCommitUsers();
+}
+$("#commit-user-filter").addEventListener("submit", event => { event.preventDefault(); applyCommitUserFilters(); });
+$("#commit-user-filter [name=q]").addEventListener("input", () => {
+  clearTimeout(commitUserSearchTimer);
+  ++state.commitUserRequest; // Ignore results for a query superseded by typing.
+  state.commitUserTyping = true;
+  $("#commit-user-prev").disabled = true;
+  $("#commit-user-next").disabled = true;
+  commitUserSearchTimer = setTimeout(applyCommitUserFilters, searchIdleMs);
+});
+$("#commit-user-filter [name=kind]").addEventListener("change", applyCommitUserFilters);
+$("#commit-user-filter").addEventListener("reset", () => {
+  clearTimeout(commitUserSearchTimer);
+  state.commitUserTyping = false;
+  state.commitUserFilters = {};
+  state.commitUserOffset = 0;
+  loadCommitUsers();
+});
+$("#commit-user-prev").addEventListener("click", () => {
+  state.commitUserOffset = Math.max(0, state.commitUserOffset - pageSize);
+  loadCommitUsers();
+});
+$("#commit-user-next").addEventListener("click", () => {
+  if (state.commitUserMore) { state.commitUserOffset += pageSize; loadCommitUsers(); }
+});
 $("#ref-next").addEventListener("click", () => { if (state.refMore) { state.refOffset += pageSize; loadRefs(); } });
 $("#target-prev").addEventListener("click", () => {
   state.targetOffset = Math.max(0, state.targetOffset - targetPageSize);
@@ -1296,6 +1425,7 @@ async function liveRefresh() {
         if (state.route === "activity") ok = (await loadEvents(true)) && ok;
         if (state.route === "refs") ok = (await loadRefs(true)) && ok;
         if (state.route === "credentials") ok = (await loadCredentials(true)) && ok;
+        if (state.route === "commit-users") ok = (await loadCommitUsers(true)) && ok;
         if (state.route === "targets") ok = (await loadTargets(true)) && ok;
       }
     }

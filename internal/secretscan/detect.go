@@ -7,6 +7,7 @@ import (
 	"errors"
 	"regexp"
 
+	"githubarchive/internal/credentialrules"
 	"githubarchive/internal/store"
 )
 
@@ -36,8 +37,7 @@ var providerPatterns = []struct {
 	{"connection_string", regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql)://[^\s"'<>` + "`" + `]+`)},
 }
 
-var assignment = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])["']?([A-Za-z_][A-Za-z0-9_.-]{0,127})["']?\s*[:=]\s*`)
-var sensitiveName = regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|token|api[_.-]?key|access[_.-]?key|private[_.-]?key|connection[_.-]?string|database[_.-]?url|db[_.-]?url|client[_.-]?secret)`)
+var assignment = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])["']?([A-Za-z_][A-Za-z0-9_.-]{0,127})["']?\s*(?::=|[:=])\s*`)
 var privateKey = regexp.MustCompile(`-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY)-----`)
 
 // Detect scans bytes as data, including binary blobs (ASCII signatures only).
@@ -61,6 +61,9 @@ func Detect(path string, data []byte) ([]store.CredentialFinding, error) {
 		}
 		if len(value) > maxCredentialLen || len(out) >= maxFindings || total+len(value) > maxFindingBytes {
 			return false
+		}
+		if accepted, _ := credentialrules.Evaluate(kind, path, value); !accepted {
+			return true
 		}
 		// Matches arrive in position order within each detector. Count each
 		// intervening byte once, even for many repeated values on one line.
@@ -101,12 +104,21 @@ func Detect(path string, data []byte) ([]store.CredentialFinding, error) {
 		name := string(data[offset+m[2] : offset+m[3]])
 		start := offset + m[1]
 		offset = start
-		if !sensitiveName.MatchString(name) || start >= len(data) {
+		if !credentialrules.SensitiveName(name) || start >= len(data) {
 			continue
 		}
 		end := start
 		quote := data[start]
-		if quote == '"' || quote == '\'' || quote == '`' {
+		quoted := quote == '"' || quote == '\'' || quote == '`'
+		if !quoted && !credentialrules.ConfigFile(path) {
+			continue
+		}
+		// Comparisons and arrow expressions are not assignments. Literal
+		// credentials in named arguments/defaults still represent real leaks.
+		if quote == '=' || quote == '>' {
+			continue
+		}
+		if quoted {
 			start++
 			end = start
 			for end < len(data) && data[end] != quote {
@@ -118,11 +130,15 @@ func Detect(path string, data []byte) ([]store.CredentialFinding, error) {
 			}
 			if end == len(data) {
 				partial = errUnsupported
+				continue
 			}
 		} else {
 			for end < len(data) && !bytes.ContainsRune([]byte(" \t\r\n,;}#"), rune(data[end])) {
 				end++
 			}
+		}
+		if quoted && !literalEnd(data[end+1:]) {
+			continue
 		}
 		value := string(data[start:end])
 		if !add("secret_assignment", value, start) {
@@ -157,4 +173,13 @@ func Detect(path string, data []byte) ([]store.CredentialFinding, error) {
 		}
 	}
 	return out, partial
+}
+
+// Reject literals that are merely the first operand of a computed expression.
+func literalEnd(rest []byte) bool {
+	for len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t') {
+		rest = rest[1:]
+	}
+	return len(rest) == 0 || bytes.ContainsRune([]byte("\r\n,;}])#"), rune(rest[0])) ||
+		bytes.HasPrefix(rest, []byte("//")) || bytes.HasPrefix(rest, []byte("/*"))
 }

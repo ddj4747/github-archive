@@ -29,6 +29,7 @@ var assets embed.FS
 type Server struct {
 	configPath, root string
 	db               *sql.DB
+	credentialDB     *sql.DB
 	mu               sync.Mutex
 	handler          http.Handler
 	allowBridge      bool
@@ -125,10 +126,16 @@ func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) 
 		db.Close()
 		return nil, err
 	}
-	p := &Server{configPath: path, root: c.DataRoot, db: db, allowBridge: allowBridge, trustedOrigin: trustedOrigin}
+	credentialDB, err := store.OpenCredentialDB(c.DataRoot)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	p := &Server{configPath: path, root: c.DataRoot, db: db, credentialDB: credentialDB, allowBridge: allowBridge, trustedOrigin: trustedOrigin}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/config", p.configHandler)
 	mux.HandleFunc("/api/credentials", p.credentials)
+	mux.HandleFunc("/api/commit-users", p.commitUsers)
 	mux.HandleFunc("/api/events", p.events)
 	mux.HandleFunc("/api/filter-options", p.filterOptions)
 	mux.HandleFunc("/api/event-state", p.eventState)
@@ -183,7 +190,11 @@ func (p *Server) Close() error {
 		<-p.refIndexDone
 		<-p.friendsDone
 	}
-	return p.db.Close()
+	err := p.db.Close()
+	if p.credentialDB != nil {
+		err = errors.Join(err, p.credentialDB.Close())
+	}
+	return err
 }
 func (p *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.handler.ServeHTTP(w, r) }
 

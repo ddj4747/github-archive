@@ -99,7 +99,7 @@ func TestCredentialRestartRecoveryAndPartialDedup(t *testing.T) {
 		t.Fatal(err)
 	}
 	claimCredential(t, s, time.Now())
-	f := CredentialFinding{Path: ".env.local", Line: 2, Kind: "secret_assignment", Value: "test%value"}
+	f := CredentialFinding{Path: ".env.local", Line: 2, Kind: "secret_assignment", Value: "rV8%kL2qY9wN"}
 	for range 2 {
 		if err := s.SaveCredentialCommit(ctx, "a", "b", "sha", []CredentialFinding{f}, false); err != nil {
 			t.Fatal(err)
@@ -156,7 +156,7 @@ func TestCredentialMigrationBackfillAndAtomicClaim(t *testing.T) {
 	s := credentialTestStore(t)
 	for _, q := range []string{
 		`DROP TRIGGER credential_event_enqueue`, `DROP TRIGGER credential_ref_enqueue`,
-		`DROP TRIGGER credential_discovered_enqueue`, `DROP TABLE credential_migrations`,
+		`DROP TRIGGER credential_discovered_enqueue`, `DELETE FROM archive_metadata WHERE name='credential_outbox_v1'`,
 		`INSERT INTO activity_events VALUES('scope','id','PushEvent','actor','old','events','at','{}')`,
 		`INSERT INTO ref_changes VALUES('old','refs','refs/heads/main','','tip','create')`,
 		`INSERT INTO discovered_repositories VALUES('old','discovered','person','')`,
@@ -222,7 +222,7 @@ func TestCredentialRootsPaging(t *testing.T) {
 
 func TestCredentialFindingsAndCompletionRollbackTogether(t *testing.T) {
 	s := credentialTestStore(t)
-	if _, err := s.db.Exec(`CREATE TRIGGER reject_test_finding BEFORE INSERT ON credential_findings
+	if _, err := s.credentials.Exec(`CREATE TRIGGER reject_test_finding BEFORE INSERT ON credential_findings
 		WHEN NEW.path='reject' BEGIN SELECT RAISE(ABORT,'test failure'); END`); err != nil {
 		t.Fatal(err)
 	}

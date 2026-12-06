@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"githubarchive/internal/commitindex"
 	"githubarchive/internal/config"
 	"githubarchive/internal/github"
 	"githubarchive/internal/poll"
@@ -46,29 +48,29 @@ func (s *runtimeState) start(ctx context.Context) (context.CancelFunc, <-chan er
 	loopCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		// Both services must stop and reap their children before reload closes
+		// Every service must stop and reap its children before reload closes
 		// the shared database handle.
-		pollDone := make(chan error, 1)
-		scanDone := make(chan error, 1)
+		results := make(chan error, 3)
 		go func() {
-			pollDone <- runLoop(loopCtx, s.config.DataRoot, s.config.Repositories, s.config.Users, s.token, s.db, s.client)
+			results <- runLoop(loopCtx, s.config.DataRoot, s.config.Repositories, s.config.Users, s.token, s.db, s.client)
 		}()
 		go func() {
-			scanDone <- secretscan.Run(loopCtx, s.config.DataRoot, s.db, s.config.Repositories)
+			results <- secretscan.Run(loopCtx, s.config.DataRoot, s.db, s.config.Repositories)
 		}()
-		var err error
-		select {
-		case err = <-pollDone:
-			cancel()
-			<-scanDone
-		case err = <-scanDone:
-			cancel()
-			pollErr := <-pollDone
-			if err == nil {
-				err = pollErr
+		go func() {
+			results <- commitindex.Run(loopCtx, s.config.DataRoot, s.db, s.config.Repositories)
+		}()
+		err := <-results
+		cancel()
+		for range 2 {
+			next := <-results
+			if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				if next != nil {
+					err = next
+				}
 			}
 		}
-		if loopCtx.Err() != nil && (err == context.Canceled || err == context.DeadlineExceeded) {
+		if loopCtx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			err = nil
 		}
 		done <- err

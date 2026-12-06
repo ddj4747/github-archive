@@ -2,16 +2,22 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"githubarchive/internal/model"
 	"modernc.org/sqlite"
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db             *sql.DB
+	credentials    *sql.DB
+	credentialSync sync.Mutex
+}
 type Tx struct{ tx *sql.Tx }
 type queryer interface {
 	Exec(string, ...any) (sql.Result, error)
@@ -22,7 +28,29 @@ func Open(root string) (*Store, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	path, err := filepath.Abs(filepath.Join(root, "archive.sqlite"))
+	db, err := openDatabase(filepath.Join(root, "archive.sqlite"))
+	if err != nil {
+		return nil, err
+	}
+	if err = Apply(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize archive schema: %w", err)
+	}
+	credentials, err := OpenCredentialDB(root)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	s := &Store{db: db, credentials: credentials}
+	if err = s.initializeCredentials(); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func openDatabase(filename string) (*sql.DB, error) {
+	path, err := filepath.Abs(filename)
 	if err != nil {
 		return nil, err
 	}
@@ -32,19 +60,15 @@ func Open(root string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	for _, q := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"} {
+	for _, q := range []string{"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL"} {
 		if _, err = db.Exec(q); err != nil {
 			db.Close()
-			return nil, err
+			return nil, fmt.Errorf("configure SQLite (%s): %w", q, err)
 		}
 	}
-	if err = Apply(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return &Store{db: db}, nil
+	return db, nil
 }
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error { return errors.Join(s.credentials.Close(), s.db.Close()) }
 func insertEvent(q queryer, e model.ActivityEvent) (bool, error) {
 	r, err := q.Exec(`INSERT INTO activity_events (scope,event_id,event_type,login,repo_owner,repo_name,at,raw) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(scope,event_id) DO NOTHING`, e.Scope, e.EventID, e.Type, e.Login, e.RepoOwner, e.RepoName, e.At.Format(time.RFC3339Nano), e.Raw)
 	if err != nil {
