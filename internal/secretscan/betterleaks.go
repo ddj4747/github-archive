@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"githubarchive/internal/credentialcontext"
 	"githubarchive/internal/store"
 )
 
@@ -234,7 +235,54 @@ func (e *betterleaksEngine) scan(ctx context.Context, sha string) ([]store.Crede
 	if code == leaksExitCode && len(findings) == 0 || code == 0 && len(findings) != 0 {
 		return nil, false, engineError("betterleaks_invalid_report")
 	}
+	e.addSourceContext(scanCtx, findings)
 	return findings, true, nil
+}
+
+// Context is best effort and must never turn a valid scan into a failed scan.
+// Group by exact archived location, not report Match (which is only a fragment).
+func (e *betterleaksEngine) addSourceContext(ctx context.Context, findings []store.CredentialFinding) {
+	type source struct{ sha, path string }
+	groups := map[source][]int{}
+	order := []source{}
+	for i, f := range findings {
+		if !validSHA(f.SHA) || !validReportPath(f.Path) || f.Line < 1 {
+			continue
+		}
+		key := source{f.SHA, f.Path}
+		if _, ok := groups[key]; !ok {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], i)
+	}
+	contextCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	remainingRead, remainingText := credentialcontext.MaxReadBytes, credentialcontext.MaxContextBytes
+	for _, key := range order {
+		if contextCtx.Err() != nil || remainingRead <= 0 || remainingText <= 0 {
+			return
+		}
+		indices := groups[key]
+		lines := make([]int, 0, len(indices))
+		for _, i := range indices {
+			lines = append(lines, findings[i].Line)
+		}
+		// cat-file blob reads symlink contents as a blob, never a target.
+		// The isolated view shares only objects, not mirror-local config.
+		cmd := reader(contextCtx, e.source, "cat-file", "blob", key.sha+":"+key.path)
+		contexts, consumed, _ := credentialcontext.ReadWithLimit(contextCtx, cmd, lines, remainingRead)
+		remainingRead -= consumed
+		for _, i := range indices {
+			line, ok := contexts[findings[i].Line]
+			if !ok || len(line.Text) > remainingText {
+				continue
+			}
+			findings[i].SourceLine = line.Text
+			findings[i].SourceLineAvailable = true
+			findings[i].SourceLineTruncated = line.Truncated
+			remainingText -= len(line.Text)
+		}
+	}
 }
 
 func parseBetterleaksReport(data []byte, sha string) ([]store.CredentialFinding, error) {

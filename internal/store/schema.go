@@ -123,6 +123,10 @@ func applyCredentialSchema(db *sql.DB) error {
 			kind TEXT NOT NULL, value TEXT NOT NULL,
 			PRIMARY KEY(owner,name,sha,path,line,kind,value)
 		)`,
+		`CREATE TABLE IF NOT EXISTS credential_finding_context (
+			finding_id INTEGER PRIMARY KEY, source_line TEXT NOT NULL,
+			truncated INTEGER NOT NULL DEFAULT 0
+		)`,
 		`CREATE TABLE IF NOT EXISTS credential_migrations (version INTEGER PRIMARY KEY)`,
 		`CREATE TABLE IF NOT EXISTS credential_storage_migrations (name TEXT PRIMARY KEY)`,
 		`CREATE TABLE IF NOT EXISTS credential_dispatches (

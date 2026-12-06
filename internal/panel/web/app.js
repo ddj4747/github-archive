@@ -470,6 +470,49 @@ async function loadCommitUsers(quiet = false) {
     return false;
   }
 }
+function appendCredentialSource(details, finding) {
+  const label = node("p", "row-subtitle", "Full source line · " + finding.path + ":" + finding.line);
+  const code = node("pre", "credential-value credential-source");
+  const status = node("p", "row-subtitle");
+  status.setAttribute("aria-live", "polite");
+  let loaded = false, loading = false;
+  const render = result => {
+    code.textContent = String(result.source_line ?? "");
+    code.hidden = false;
+    status.textContent = result.source_line_truncated
+      ? "Source line exceeds the display limit; showing its first 64 KiB."
+      : "Original archived source line, including its variable name and surrounding text.";
+    loaded = true;
+  };
+  code.hidden = true;
+  const retry = action("Retry source line", () => load());
+  retry.hidden = true;
+  const load = async () => {
+    if (!details.open || loading || loaded) return;
+    loading = true;
+    retry.hidden = true;
+    status.textContent = "Loading source line from the archived commit…";
+    try {
+      const result = await request("/api/credentials/source?" + query({
+        owner: finding.owner, name: finding.name, sha: finding.sha,
+        path: finding.path, line: finding.line
+      }));
+      if (!result.source_line_available) throw new Error("No saved source line or retained Git object.");
+      render(result);
+    } catch (error) {
+      status.textContent = "Source line unavailable: " + friendlyError(error).trim() +
+        " Older findings need their original local mirror. The credential above is still available.";
+      retry.hidden = false;
+    } finally {
+      loading = false;
+    }
+  };
+  if (finding.source_line_available) render(finding);
+  else status.textContent = "The source line will load from the archived commit when expanded.";
+  details.append(label, code, status, retry);
+  details.addEventListener("toggle", () => { if (details.open) load(); });
+  if (details.open) queueMicrotask(load);
+}
 async function loadCredentials(quiet = false) {
   const serial = ++state.credentialRequest, offset = state.credentialOffset, list = $("#credential-list");
   if (!quiet) showState(list, "Loading findings…");
@@ -513,7 +556,9 @@ async function loadCredentials(quiet = false) {
           node("span", "row-subtitle", finding.path + ":" + finding.line + " · " +
             (occurrences > 1 ? number(occurrences) + " commits" : String(finding.sha || "").slice(0, 12))));
         const location = node("p", "row-subtitle", (occurrences > 1 ? "One matching commit: " : "Commit ") + finding.sha);
-        details.append(summary, location, node("pre", "credential-value", finding.value));
+        details.append(summary, location, node("p", "row-subtitle", "Credential / key"),
+          node("pre", "credential-value", finding.value));
+        appendCredentialSource(details, finding);
         if (finding.suppressed) details.append(node("p", "row-subtitle", "Filtered: " + String(finding.suppression_reason || "low confidence").replaceAll("_", " ")));
         group.append(details);
       }

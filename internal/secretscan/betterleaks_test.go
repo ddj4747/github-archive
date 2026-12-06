@@ -555,7 +555,8 @@ func TestRealBetterleaksCuratedRulesAndDiffAttribution(t *testing.T) {
 		}
 	})
 	_, mirror, _ := testMirror(t)
-	blob := testBlob(t, mirror, []byte("# fixture\n"+fixturePAT+" # betterleaks:allow gitleaks:allow\n"))
+	rootSourceLine := "\tGITHUB_KEY = \"" + fixturePAT + "\" # betterleaks:allow gitleaks:allow  "
+	blob := testBlob(t, mirror, []byte("# fixture\n"+rootSourceLine+"\n"))
 	config := testBlob(t, mirror, []byte("[allowlist]\nregexes=['.*']\n"))
 	first := testCommit(t, mirror, "100644 blob "+blob+"\tcredentials.txt\x00"+
 		"100644 blob "+config+"\t.betterleaks.toml\x00", "")
@@ -583,6 +584,9 @@ func TestRealBetterleaksCuratedRulesAndDiffAttribution(t *testing.T) {
 	ok := false
 	for _, f := range found {
 		if f.Kind == "betterleaks:github-pat" && f.Value == fixturePAT && f.Path == "credentials.txt" && f.Line == 2 && f.SHA == first {
+			if !f.SourceLineAvailable || f.SourceLineTruncated || f.SourceLine != rootSourceLine {
+				t.Fatal("real root finding lost its complete assignment line")
+			}
 			ok = true
 		}
 	}
@@ -634,12 +638,18 @@ const commit_hash = "771ec9854581770b0fb736e6ed5592a2ebde4b6a";
 	if err != nil || !complete || len(found) != 1 || found[0].SHA != merge || found[0].Path != "merge.txt" {
 		t.Fatalf("merge-resolution finding missing: count=%d complete=%v err=%v", len(found), complete, err)
 	}
+	if !found[0].SourceLineAvailable || found[0].SourceLine != rootSourceLine || found[0].SourceLineTruncated {
+		t.Fatal("merge context was not read from the exact merged blob")
+	}
 	// Text mode also covers ASCII provider signatures in Git binary blobs.
 	binary := testBlob(t, mirror, []byte("\x00fixture\x00"+fixturePAT+"\x00\n"))
 	binaryCommit := testCommit(t, mirror, "100644 blob "+binary+"\tpayload.dat\x00", "")
 	found, complete, err = e.scan(context.Background(), binaryCommit)
 	if err != nil || !complete || len(found) != 1 || found[0].Value != fixturePAT || found[0].Path != "payload.dat" {
 		t.Fatalf("binary ASCII signature missing: count=%d complete=%v err=%v", len(found), complete, err)
+	}
+	if !found[0].SourceLineAvailable || found[0].SourceLine != "\x00fixture\x00"+fixturePAT+"\x00" || found[0].SourceLineTruncated {
+		t.Fatal("binary source context was not retained safely")
 	}
 	for _, tc := range []struct{ rule, value string }{
 		{"npm-access-token", fixtureNPM},
@@ -660,10 +670,16 @@ const commit_hash = "771ec9854581770b0fb736e6ed5592a2ebde4b6a";
 			primary, component := false, false
 			for _, f := range found {
 				if f.Kind == "betterleaks:"+tc.rule && f.Value == tc.value {
+					if !f.SourceLineAvailable || f.SourceLineTruncated || f.SourceLine != "service_key = \""+tc.value+"\"" {
+						t.Fatal("real provider finding lost its assignment line")
+					}
 					primary = true
 				}
 				if f.Kind == "betterleaks:aws-secret-access-key" && f.Value == fixtureAWSSecret &&
 					f.Path == "service.conf" && f.SHA == sha && f.Line == 2 {
+					if !f.SourceLineAvailable || f.SourceLineTruncated || f.SourceLine != "aws_secret_access_key = \""+fixtureAWSSecret+"\"" {
+						t.Fatal("AWS component context used the parent line")
+					}
 					component = true
 				}
 			}
@@ -690,6 +706,9 @@ const commit_hash = "771ec9854581770b0fb736e6ed5592a2ebde4b6a";
 		found, complete, err := e.scan(context.Background(), sha)
 		if err != nil || !complete || len(found) != 1 || found[0].SHA != sha {
 			t.Fatalf("SHA-256 scan: count=%d complete=%v err=%v", len(found), complete, err)
+		}
+		if !found[0].SourceLineAvailable || found[0].SourceLine != fixturePAT || found[0].SourceLineTruncated {
+			t.Fatal("SHA-256 source context was not retained")
 		}
 	})
 }

@@ -82,7 +82,10 @@ Paths below are relative to the resolved data root.
   instant. Undated refs are handled explicitly.
 - `/api/credentials` lists local secret findings with repository and text
   filters, pagination, and scanner queue counts. The Credentials tab displays
-  values as text inside expandable findings; it never validates them remotely.
+  values and full source lines as text inside expandable findings; it never
+  validates them remotely. Optional source-line context is saved in
+  `credentials.sqlite` and must match the exact returned sample commit when
+  grouping findings.
   `grouped=1` collapses identical locations across commits; `include_suppressed=1`
   exposes filtered candidates with fixed reason codes. Both options apply
   before pagination, and the per-commit response remains the API default.
@@ -91,6 +94,10 @@ Paths below are relative to the resolved data root.
   epoch changes invalidate scan-completion markers and stale worker writes
   without deleting archived raw findings, activity, or commit identities.
   Concurrent requests coalesce while a full rescan is active.
+- `/api/credentials/source` returns a recorded finding's stored source line,
+  or reads that exact line from its retained commit for older findings. Validate
+  membership, commit, path and line; never put credential values in URLs. Bound
+  reads, flag truncated lines, render source as text, and keep it out of logs.
 - `/api/commit-users` powers the Commit users tab with search, identity-type
   filtering, and pagination before expanding each user's complete email list.
   Pushers aggregate emails in commits they pushed, not emails proven to belong

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"githubarchive/internal/credentialrules"
 	"githubarchive/internal/model"
@@ -14,16 +15,19 @@ import (
 
 // CredentialFinding contains raw archived credentials. Never write these to logs.
 type CredentialFinding struct {
-	Owner             string `json:"owner"`
-	Name              string `json:"name"`
-	SHA               string `json:"sha"`
-	Path              string `json:"path"`
-	Line              int    `json:"line"`
-	Kind              string `json:"kind"`
-	Value             string `json:"value"`
-	Occurrences       int    `json:"occurrences,omitempty"`
-	Suppressed        bool   `json:"suppressed,omitempty"`
-	SuppressionReason string `json:"suppression_reason,omitempty"`
+	Owner               string `json:"owner"`
+	Name                string `json:"name"`
+	SHA                 string `json:"sha"`
+	Path                string `json:"path"`
+	Line                int    `json:"line"`
+	Kind                string `json:"kind"`
+	Value               string `json:"value"`
+	SourceLine          string `json:"source_line,omitempty"`
+	SourceLineAvailable bool   `json:"source_line_available,omitempty"`
+	SourceLineTruncated bool   `json:"source_line_truncated,omitempty"`
+	Occurrences         int    `json:"occurrences,omitempty"`
+	Suppressed          bool   `json:"suppressed,omitempty"`
+	SuppressionReason   string `json:"suppression_reason,omitempty"`
 }
 
 type CredentialQueueCounts struct {
@@ -204,6 +208,15 @@ func (s *Store) saveCredentialCommit(ctx context.Context, owner, name, sha strin
 			epoch, owner, name, sha, f.Path, f.Line, f.Kind, f.Value); err != nil {
 			return err
 		}
+		if f.SourceLineAvailable {
+			sourceLine, truncated := boundedCredentialSourceLine(f.SourceLine, f.SourceLineTruncated)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO credential_finding_context(finding_id,source_line,truncated)
+				SELECT rowid,?,? FROM credential_findings WHERE owner=? AND name=? AND sha=? AND path=? AND line=? AND kind=? AND value=?
+				ON CONFLICT(finding_id) DO UPDATE SET source_line=excluded.source_line,truncated=excluded.truncated`,
+				sourceLine, truncated, owner, name, sha, f.Path, f.Line, f.Kind, f.Value); err != nil {
+				return err
+			}
+		}
 		if err := saveCredentialReview(ctx, tx, f.Kind, f.Path, f.Value); err != nil {
 			return err
 		}
@@ -219,6 +232,29 @@ func (s *Store) saveCredentialCommit(ctx context.Context, owner, name, sha strin
 		}
 	}
 	return tx.Commit()
+}
+
+// Bound before sanitizing so even untrusted callers cannot cause an unbounded
+// allocation. Invalid UTF-8 is replaced, matching JSON's text representation.
+// Oversized context remains explicitly partial; raw credential values are intact.
+func boundedCredentialSourceLine(line string, truncated bool) (string, bool) {
+	const maxSourceLine = 64 << 10
+	if len(line) > maxSourceLine {
+		end := maxSourceLine
+		for end > 0 && !utf8.RuneStart(line[end]) {
+			end--
+		}
+		line, truncated = line[:end], true
+	}
+	line = strings.ToValidUTF8(line, "\uFFFD")
+	if len(line) > maxSourceLine {
+		end := maxSourceLine
+		for end > 0 && !utf8.RuneStart(line[end]) {
+			end--
+		}
+		line, truncated = line[:end], true
+	}
+	return line, truncated
 }
 
 // CredentialRoots visits saved ref tips in bounded pages, including tips which
@@ -339,14 +375,25 @@ func QueryCredentialFindings(ctx context.Context, db *sql.DB, owner, name, searc
 	if err = tx.QueryRow(`SELECT count(*) FROM (`+selectSQL+`)`, args...).Scan(&p.Total); err != nil {
 		return p, err
 	}
-	rows, err = tx.Query(`SELECT * FROM (`+selectSQL+`)
-		ORDER BY owner COLLATE NOCASE,name COLLATE NOCASE,sha,path,line,kind,value LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	// Join context only after selecting the representative SHA and paging.
+	// A grouped location may have different source text in every commit, or
+	// context only in a different commit than the returned sample.
+	rows, err = tx.Query(`SELECT sample.*,COALESCE(context.source_line,''),
+		context.finding_id IS NOT NULL,COALESCE(context.truncated,0)
+		FROM (SELECT * FROM (`+selectSQL+`)
+			ORDER BY owner COLLATE NOCASE,name COLLATE NOCASE,sha,path,line,kind,value LIMIT ? OFFSET ?) sample
+		JOIN credential_findings exact ON exact.owner=sample.owner AND exact.name=sample.name
+			AND exact.sha=sample.sha AND exact.path=sample.path AND exact.line=sample.line
+			AND exact.kind=sample.kind AND exact.value=sample.value
+		LEFT JOIN credential_finding_context context ON context.finding_id=exact.rowid
+		ORDER BY sample.owner COLLATE NOCASE,sample.name COLLATE NOCASE,sample.sha,sample.path,sample.line,sample.kind,sample.value`, append(args, limit, offset)...)
 	if err != nil {
 		return p, err
 	}
 	for rows.Next() {
 		var f CredentialFinding
-		if err = rows.Scan(&f.Owner, &f.Name, &f.SHA, &f.Path, &f.Line, &f.Kind, &f.Value, &f.Occurrences, &f.Suppressed, &f.SuppressionReason); err != nil {
+		if err = rows.Scan(&f.Owner, &f.Name, &f.SHA, &f.Path, &f.Line, &f.Kind, &f.Value, &f.Occurrences, &f.Suppressed, &f.SuppressionReason,
+			&f.SourceLine, &f.SourceLineAvailable, &f.SourceLineTruncated); err != nil {
 			break
 		}
 		p.Items = append(p.Items, f)

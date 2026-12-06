@@ -254,7 +254,13 @@ A small repository-notification outbox stays in the activity database so
 committed events cannot lose their scan requests.
 
 Open **Credentials** to see potential leaks grouped by repository, with the
-commit, file, line, secret type, and expandable value. Identical findings at
+commit, file, line, secret type, and expandable value. Expand a finding to see
+**Credential / key** and its **Full source line**, including the assignment
+name, whitespace, and surrounding text. New scans store source lines alongside
+findings in `credentials.sqlite`. Older findings load their exact line from
+the retained local commit when expanded; if the mirror is missing, the value
+is still shown with an unavailable-context message. No remote lookup is made.
+Lines over 64 KiB are explicitly labeled as truncated. Identical findings at
 the same file/line across commits are combined, with a matching-commit count.
 Owner, repository, and text filters apply before pagination. The tab refreshes
 automatically and
