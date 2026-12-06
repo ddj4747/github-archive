@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"githubarchive/internal/config"
 	"githubarchive/internal/github"
@@ -218,5 +219,148 @@ func TestAddUserValidationAndOptOut(t *testing.T) {
 	w = request(t, p, http.MethodPost, "/api/targets/users", "localhost:8765", "http://localhost:8765", `{"login":"alice","auto_add_friends":false}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("opt-out: got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestCheckFriendsSingleAndAllExistingUsers(t *testing.T) {
+	p, path := newTestPanelForFriends(t, "users:\n  - login: alice\n    discover_repositories: true\n    poll_interval: 10m\n  - login: dave\n")
+
+	oldProfile, oldFriends := fetchGitHubUserProfile, fetchGitHubUserFriends
+	t.Cleanup(func() {
+		fetchGitHubUserProfile = oldProfile
+		fetchGitHubUserFriends = oldFriends
+	})
+
+	profiles := map[string]github.UserProfile{
+		"alice": {Login: "alice", Type: "User", Followers: 3, Following: 2},
+		"dave":  {Login: "dave", Type: "User", Followers: 5, Following: 1},
+		"bob":   {Login: "bob", Type: "User", Followers: 10, Following: 10},
+		"erin":  {Login: "erin", Type: "User", Followers: 4, Following: 4},
+	}
+	fetchGitHubUserProfile = func(_ context.Context, _ *github.Client, login string) (github.UserProfile, error) {
+		if prof, ok := profiles[strings.ToLower(login)]; ok {
+			return prof, nil
+		}
+		return github.UserProfile{}, &github.HTTPStatusError{StatusCode: http.StatusNotFound}
+	}
+	fetchGitHubUserFriends = func(_ context.Context, _ *github.Client, login string, _, _ bool) ([]string, error) {
+		switch strings.ToLower(login) {
+		case "alice":
+			return []string{"bob"}, nil
+		case "dave":
+			return []string{"erin"}, nil
+		default:
+			return []string{}, nil
+		}
+	}
+
+	// Validation errors
+	if w := request(t, p, http.MethodPost, "/api/targets/users/friends", "localhost:8765", "http://localhost:8765", `{"login":"missing"}`); w.Code != http.StatusNotFound {
+		t.Fatalf("missing user: got %d", w.Code)
+	}
+	if w := request(t, p, http.MethodPost, "/api/targets/users/friends", "localhost:8765", "http://localhost:8765", `{"login":"alice","all":true}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("both login and all: got %d", w.Code)
+	}
+
+	// Single existing user check
+	w := request(t, p, http.MethodPost, "/api/targets/users/friends", "localhost:8765", "http://localhost:8765", `{"login":"alice"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("single check: %d %s", w.Code, w.Body.String())
+	}
+	var resp checkFriendsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.CheckedUsers != 1 || !reflect.DeepEqual(resp.AddedFriends, []string{"bob"}) {
+		t.Fatalf("single check resp: %+v", resp)
+	}
+
+	// Check all existing users (now includes alice, dave, bob -> should add erin from dave)
+	w = request(t, p, http.MethodPost, "/api/targets/users/friends", "localhost:8765", "http://localhost:8765", `{"all":true}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("all check: %d %s", w.Code, w.Body.String())
+	}
+	resp = checkFriendsResponse{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.CheckedUsers != 3 || !reflect.DeepEqual(resp.AddedFriends, []string{"erin"}) {
+		t.Fatalf("all check resp: %+v", resp)
+	}
+
+	c, err := config.LoadForEditing(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Users) != 4 {
+		t.Fatalf("expected 4 users, got %+v", c.Users)
+	}
+	// bob inherited alice's discover_repositories and poll_interval; erin inherited dave's defaults
+	if c.Users[2].Login != "bob" || !c.Users[2].DiscoverRepositories || c.Users[2].PollInterval.String() != "10m0s" {
+		t.Fatalf("unexpected bob config: %+v", c.Users[2])
+	}
+	if c.Users[3].Login != "erin" || c.Users[3].DiscoverRepositories {
+		t.Fatalf("unexpected erin config: %+v", c.Users[3])
+	}
+}
+
+func TestDailyScheduledFriendCheckRespects24HourPeriod(t *testing.T) {
+	p, path := newTestPanelForFriends(t, "users:\n  - login: alice\n")
+
+	oldProfile, oldFriends, oldNow := fetchGitHubUserProfile, fetchGitHubUserFriends, friendNow
+	t.Cleanup(func() {
+		fetchGitHubUserProfile = oldProfile
+		fetchGitHubUserFriends = oldFriends
+		friendNow = oldNow
+	})
+
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	friendNow = func() time.Time { return now }
+
+	calls := 0
+	var aliceFriends []string
+	fetchGitHubUserProfile = func(_ context.Context, _ *github.Client, login string) (github.UserProfile, error) {
+		calls++
+		return github.UserProfile{Login: login, Type: "User", Followers: 2, Following: 1}, nil
+	}
+	fetchGitHubUserFriends = func(_ context.Context, _ *github.Client, login string, _, _ bool) ([]string, error) {
+		if strings.EqualFold(login, "alice") {
+			return aliceFriends, nil
+		}
+		return []string{}, nil
+	}
+
+	// First run: existing user alice has never been checked -> checked and bob is added.
+	aliceFriends = []string{"bob"}
+	p.runScheduledFriendCheck(context.Background())
+	if calls != 2 {
+		t.Fatalf("expected 2 profile lookups (alice + bob), got %d", calls)
+	}
+	c, err := config.LoadForEditing(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Users) != 2 || c.Users[1].Login != "bob" {
+		t.Fatalf("expected bob added, got %+v", c.Users)
+	}
+
+	// Second run 1 hour later: both alice and bob were checked < 24h ago -> zero API calls.
+	now = now.Add(time.Hour)
+	calls = 0
+	aliceFriends = []string{"bob", "carol"}
+	p.runScheduledFriendCheck(context.Background())
+	if calls != 0 {
+		t.Fatalf("expected 0 calls within 24h, got %d", calls)
+	}
+
+	// Third run 25 hours after first check: due again -> carol is discovered and added.
+	now = now.Add(24 * time.Hour)
+	p.runScheduledFriendCheck(context.Background())
+	c, err = config.LoadForEditing(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Users) != 3 || c.Users[2].Login != "carol" {
+		t.Fatalf("expected carol added after 24h, got %+v", c.Users)
 	}
 }

@@ -35,6 +35,7 @@ type Server struct {
 	trustedOrigin    string
 	stopRefIndex     context.CancelFunc
 	refIndexDone     chan struct{}
+	friendsDone      chan struct{}
 }
 
 type repository struct {
@@ -134,6 +135,7 @@ func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) 
 	mux.HandleFunc("/api/recent-ref-changes", p.recentRefChanges)
 	mux.HandleFunc("/api/targets", p.targets)
 	mux.HandleFunc("/api/targets/users", p.addUserHandler)
+	mux.HandleFunc("/api/targets/users/friends", p.checkFriendsHandler)
 	mux.HandleFunc("/api/log", p.log)
 	mux.HandleFunc("/api/search/users", p.searchUsers)
 	mux.HandleFunc("/api/repository/history", p.repositoryHistory)
@@ -148,10 +150,14 @@ func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) 
 	mux.Handle("/", http.FileServer(http.FS(files)))
 	p.handler = p.guard(mux)
 	ctx, cancel := context.WithCancel(context.Background())
-	p.stopRefIndex, p.refIndexDone = cancel, make(chan struct{})
+	p.stopRefIndex, p.refIndexDone, p.friendsDone = cancel, make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(p.refIndexDone)
 		p.indexRefTipDates(ctx)
+	}()
+	go func() {
+		defer close(p.friendsDone)
+		p.runDailyFriendChecks(ctx)
 	}()
 	return p, nil
 }
@@ -171,6 +177,7 @@ func (p *Server) Close() error {
 	if p.stopRefIndex != nil {
 		p.stopRefIndex()
 		<-p.refIndexDone
+		<-p.friendsDone
 	}
 	return p.db.Close()
 }

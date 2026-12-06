@@ -406,7 +406,7 @@ function renderTargets() {
     const icon = node("div", "target-icon", "◎"); icon.setAttribute("aria-hidden", "true");
     const body = node("div", "target-body");
     body.append(node("div", "row-title", user.login), node("div", "row-subtitle", [user.discover_repositories ? "Repository discovery" : "Public activity", user.authenticated_events ? "Authenticated events" : "", user.poll_interval || "Default interval"].filter(Boolean).join(" · ")));
-    const actions = node("div", "target-actions"); actions.append(action("View log", () => viewLog({ login: user.login }, user.login)), action("Edit", () => editTarget("user", user)), action("Remove", () => removeUser(user), true));
+    const actions = node("div", "target-actions"); actions.append(action("Check friends", () => checkFriends({ login: user.login })), action("View log", () => viewLog({ login: user.login }, user.login)), action("Edit", () => editTarget("user", user)), action("Remove", () => removeUser(user), true));
     row.append(icon, body, actions); userList.append(row);
   }
   fitPeoplePage();
@@ -472,6 +472,46 @@ function removeRepo(repo) {
 function removeUser(user) {
   if (!window.confirm("Remove " + user.login + " from configured people? Their archive will be kept.")) return;
   updateConfig(config => { config.users = config.users.filter(item => !same(item.login, user.login)); }, "Person removed from configuration.");
+}
+async function checkFriends(payload, button = null) {
+  if (state.checkingFriends) return;
+  state.checkingFriends = true;
+  const allButton = $("#check-all-friends");
+  const targetButton = button || allButton;
+  const previousLabel = targetButton ? targetButton.textContent : "";
+  if (allButton) allButton.disabled = true;
+  if (targetButton) targetButton.textContent = "Checking…";
+  notice(payload.all ? "Checking friends for all configured people…" : "Checking friends for " + payload.login + "…");
+  try {
+    const result = await request("/api/targets/users/friends", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const added = asArray(result.added_friends);
+    const parts = [];
+    if (added.length) {
+      const preview = added.slice(0, 5).join(", ") + (added.length > 5 ? " +" + (added.length - 5) + " more" : "");
+      parts.push("Added " + added.length + " " + (added.length === 1 ? "friend" : "friends") + " (" + preview + ").");
+    } else if (result.skipped_popular && !payload.all) {
+      parts.push("Skipped " + payload.login + " (100+ followers/following).");
+    } else if (result.rate_limited) {
+      parts.push("GitHub API rate limit reached before friends could be checked.");
+    } else if (result.friend_error) {
+      parts.push("Could not check friends (" + result.friend_error + ").");
+    } else if (payload.all && !result.checked_users) {
+      parts.push("No configured people to check.");
+    } else {
+      parts.push("No new less-popular friends found.");
+    }
+    if (added.length && result.rate_limited) parts.push("Stopped early due to GitHub API rate limit.");
+    else if (result.truncated) parts.push("Stopped early after reaching the friend lookup limit.");
+    if (added.length) parts.push("Changes apply while the archiver is running.");
+    notice(parts.join(" "));
+    if (added.length) await loadTargets();
+  } catch (error) {
+    notice("Could not check friends: " + friendlyError(error), true);
+  } finally {
+    state.checkingFriends = false;
+    if (allButton) allButton.disabled = false;
+    if (targetButton) targetButton.textContent = previousLabel;
+  }
 }
 function toggleExcluded(repo, user, excluded) {
   updateConfig(config => {
@@ -1128,6 +1168,7 @@ $("#user-search").setAttribute("aria-autocomplete", "list");
 $("#user-search").setAttribute("aria-controls", "user-search-results");
 $("#user-search").setAttribute("aria-expanded", "false");
 $("#user-search-results").setAttribute("role", "listbox");
+$("#check-all-friends").addEventListener("click", event => checkFriends({ all: true }, event.currentTarget));
 setupTargetControls();
 new ResizeObserver(fitPeoplePage).observe($("#configured-users"));
 setupRecentRefs();
