@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"githubarchive/internal/credentialrules"
 	"modernc.org/sqlite"
@@ -18,10 +19,20 @@ type CredentialReviewStats struct {
 }
 
 func saveCredentialReview(ctx context.Context, tx *sql.Tx, kind, path, value string) error {
-	accepted, reason := credentialrules.Evaluate(kind, path, value)
+	accepted, reason := evaluateCredentialCandidate(kind, path, value)
 	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO credential_reviews(kind,path,value,version,accepted,reason) VALUES(?,?,?,?,?,?)`,
 		kind, path, value, credentialrules.Version, accepted, reason)
 	return err
+}
+
+func evaluateCredentialCandidate(kind, path, value string) (bool, string) {
+	// Provider engines own their validation and allowlists. Legacy assignment
+	// heuristics must not overrule their accepted findings, including archived
+	// Gitleaks rows from before the Betterleaks migration.
+	if strings.HasPrefix(kind, "gitleaks:") || strings.HasPrefix(kind, "betterleaks:") {
+		return true, ""
+	}
+	return credentialrules.Evaluate(kind, path, value)
 }
 
 // ReviewCredentials annotates old findings using the current rules without
@@ -120,24 +131,7 @@ func ReviewCredentialFile(ctx context.Context, filename string, dryRun bool) (Cr
 		if _, err := db.ExecContext(ctx, `PRAGMA query_only=ON`); err != nil {
 			return stats, err
 		}
-		rows, err := db.QueryContext(ctx, `SELECT kind,path,value FROM credential_findings`)
-		if err != nil {
-			return stats, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var kind, path, value string
-			if err := rows.Scan(&kind, &path, &value); err != nil {
-				return stats, err
-			}
-			stats.Total++
-			if accepted, _ := credentialrules.Evaluate(kind, path, value); accepted {
-				stats.Accepted++
-			} else {
-				stats.Suppressed++
-			}
-		}
-		return stats, rows.Err()
+		return credentialFileReviewStats(ctx, db)
 	}
 	var exists int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='credential_findings'`).Scan(&exists); err != nil || exists != 1 {
@@ -149,9 +143,38 @@ func ReviewCredentialFile(ctx context.Context, filename string, dryRun bool) (Cr
 	if err := ReviewCredentials(ctx, db); err != nil {
 		return stats, err
 	}
-	err = db.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(r.accepted=1),0),COALESCE(sum(r.accepted=0),0)
-		FROM credential_findings f JOIN credential_reviews r
-		ON r.kind=f.kind AND r.path=f.path AND r.value=f.value AND r.version=?`, credentialrules.Version).
-		Scan(&stats.Total, &stats.Accepted, &stats.Suppressed)
-	return stats, err
+	return credentialFileReviewStats(ctx, db)
+}
+
+func credentialFileReviewStats(ctx context.Context, db *sql.DB) (CredentialReviewStats, error) {
+	var stats CredentialReviewStats
+	var epochTables int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table'
+		AND name IN ('credential_finding_epochs','credential_scanner_state')`).Scan(&epochTables); err != nil {
+		return stats, err
+	}
+	query := `SELECT f.kind,f.path,f.value,1 FROM credential_findings f`
+	if epochTables == 2 {
+		query = `SELECT f.kind,f.path,f.value,COALESCE(e.epoch,0)=s.epoch FROM credential_findings f
+			LEFT JOIN credential_finding_epochs e ON e.finding_id=f.rowid CROSS JOIN credential_scanner_state s`
+	}
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return stats, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, path, value string
+		var active bool
+		if err := rows.Scan(&kind, &path, &value, &active); err != nil {
+			return stats, err
+		}
+		stats.Total++
+		if accepted, _ := evaluateCredentialCandidate(kind, path, value); active && accepted {
+			stats.Accepted++
+		} else {
+			stats.Suppressed++
+		}
+	}
+	return stats, rows.Err()
 }

@@ -42,6 +42,9 @@ var privateKey = regexp.MustCompile(`-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRY
 
 // Detect scans bytes as data, including binary blobs (ASCII signatures only).
 // Detection is heuristic, not a proof of credential validity. Values remain raw.
+//
+// Deprecated: compatibility helper only. Production scanning uses Betterleaks'
+// shipped rules and never falls back to this detector.
 func Detect(path string, data []byte) ([]store.CredentialFinding, error) {
 	if len(data) > maxBlobBytes {
 		return nil, errUnsupported

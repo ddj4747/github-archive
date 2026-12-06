@@ -39,13 +39,17 @@ type CredentialPage struct {
 	Queue          CredentialQueueCounts `json:"queue"`
 	ScannedCommits int                   `json:"scanned_commits"`
 	Suppressed     int                   `json:"suppressed"`
+	Engine         string                `json:"engine,omitempty"`
+	RescanEpoch    int64                 `json:"rescan_epoch"`
+	RescanPending  bool                  `json:"rescan_pending"`
 }
 
-// CredentialJob is a generation-fenced claim. Only the single collector calls
+// CredentialJob is an epoch- and generation-fenced claim. Only the collector calls
 // RecoverCredentialJobs, once, before starting its workers (never from Open).
 type CredentialJob struct {
 	Owner, Name string
 	Generation  int64
+	Epoch       int64
 	Attempts    int
 }
 
@@ -69,6 +73,9 @@ func (s *Store) EnqueueCredentials(ctx context.Context, owner, name string) erro
 
 func (s *Store) ClaimCredentials(ctx context.Context, now time.Time) (CredentialJob, bool, error) {
 	var j CredentialJob
+	if err := s.syncCredentialRescan(ctx); err != nil {
+		return j, false, err
+	}
 	if err := s.syncCredentialOutbox(ctx); err != nil {
 		return j, false, err
 	}
@@ -76,7 +83,7 @@ func (s *Store) ClaimCredentials(ctx context.Context, now time.Time) (Credential
 		WHERE (owner,name) = (SELECT owner,name FROM credential_queue
 			WHERE state IN ('pending','failed') AND retry_at<=?
 			ORDER BY retry_at,owner,name LIMIT 1)
-		RETURNING owner,name,generation,attempts`, now.Unix()).Scan(&j.Owner, &j.Name, &j.Generation, &j.Attempts)
+		RETURNING owner,name,generation,attempts,(SELECT epoch FROM credential_scanner_state WHERE id=1)`, now.Unix()).Scan(&j.Owner, &j.Name, &j.Generation, &j.Attempts, &j.Epoch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return j, false, nil
 	}
@@ -90,7 +97,12 @@ func (s *Store) FinishCredentials(ctx context.Context, j CredentialJob, failure 
 	attempts, retry := 0, int64(0)
 	if failure != "" {
 		switch failure {
-		case "cancelled", "mirror_unavailable", "git_read_failed", "unsupported_or_oversized", "invalid_repository":
+		case "cancelled", "mirror_unavailable", "git_read_failed", "unsupported_or_oversized", "invalid_repository",
+			"gitleaks_unavailable", "gitleaks_failed", "gitleaks_report_invalid",
+			"gitleaks_scan_failed", "gitleaks_invalid_report", "gitleaks_report_too_large",
+			"gitleaks_incompatible", "gitleaks_setup_failed", "gitleaks_timeout",
+			"betterleaks_unavailable", "betterleaks_incompatible", "betterleaks_setup_failed",
+			"betterleaks_scan_failed", "betterleaks_invalid_report", "betterleaks_report_too_large", "betterleaks_timeout":
 		default:
 			failure = "git_read_failed"
 		}
@@ -103,18 +115,39 @@ func (s *Store) FinishCredentials(ctx context.Context, j CredentialJob, failure 
 			state, attempts, retry = "pending", j.Attempts, 0
 		}
 	}
-	_, err := s.credentials.ExecContext(ctx, `UPDATE credential_queue SET
+	tx, err := s.credentials.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := credentialEpochLock(ctx, tx, &j.Epoch); err != nil {
+		if errors.Is(err, ErrCredentialScanSuperseded) {
+			return nil
+		}
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE credential_queue SET
 		state=CASE WHEN generation<>? THEN 'pending' ELSE ? END,
 		attempts=CASE WHEN generation<>? THEN 0 ELSE ? END,
 		retry_at=CASE WHEN generation<>? THEN 0 ELSE ? END,error=?
 		WHERE owner=? AND name=? AND state='running'`,
 		j.Generation, state, j.Generation, attempts, j.Generation, retry, failure, j.Owner, j.Name)
-	return err
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE credential_scanner_state SET rescan_pending=0
+		WHERE id=1 AND NOT EXISTS(SELECT 1 FROM credential_queue WHERE state<>'completed')`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) CredentialCommitScanned(ctx context.Context, owner, name, sha string) (bool, error) {
 	var n int
-	err := s.credentials.QueryRowContext(ctx, `SELECT 1 FROM credential_commits WHERE owner=? AND name=? AND sha=?`, owner, name, sha).Scan(&n)
+	err := s.credentials.QueryRowContext(ctx, `SELECT 1 FROM credential_commits c
+		LEFT JOIN credential_commit_epochs e ON e.commit_id=c.rowid
+		WHERE owner=? AND name=? AND sha=?
+		AND COALESCE(e.epoch,0)=(SELECT epoch FROM credential_scanner_state WHERE id=1)`, owner, name, sha).Scan(&n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -123,15 +156,52 @@ func (s *Store) CredentialCommitScanned(ctx context.Context, owner, name, sha st
 
 // SaveCredentialCommit atomically saves findings and, only for a complete read,
 // the commit completion marker. Partial findings survive retries without dupes.
+// This compatibility helper has no worker fence; collectors use SaveCredentialJobCommit.
 func (s *Store) SaveCredentialCommit(ctx context.Context, owner, name, sha string, findings []CredentialFinding, complete bool) error {
+	return s.saveCredentialCommit(ctx, owner, name, sha, findings, complete, nil)
+}
+
+// SaveCredentialJobCommit fences results and completion markers against rescans.
+// Generation changes from new archive events do not invalidate useful results.
+func (s *Store) SaveCredentialJobCommit(ctx context.Context, j CredentialJob, sha string, findings []CredentialFinding, complete bool) error {
+	return s.saveCredentialCommit(ctx, j.Owner, j.Name, sha, findings, complete, &j.Epoch)
+}
+
+func (s *Store) CredentialJobCommitScanned(ctx context.Context, j CredentialJob, sha string) (bool, error) {
+	var epoch int64
+	var scanned bool
+	err := s.credentials.QueryRowContext(ctx, `SELECT epoch,EXISTS(
+		SELECT 1 FROM credential_commits c LEFT JOIN credential_commit_epochs e ON e.commit_id=c.rowid
+		WHERE c.owner=? AND c.name=? AND c.sha=? AND COALESCE(e.epoch,0)=s.epoch)
+		FROM credential_scanner_state s WHERE id=1`, j.Owner, j.Name, sha).Scan(&epoch, &scanned)
+	if err != nil {
+		return false, err
+	}
+	if epoch != j.Epoch {
+		return false, ErrCredentialScanSuperseded
+	}
+	return scanned, nil
+}
+
+func (s *Store) saveCredentialCommit(ctx context.Context, owner, name, sha string, findings []CredentialFinding, complete bool, expected *int64) error {
 	tx, err := s.credentials.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	epoch, err := credentialEpochLock(ctx, tx, expected)
+	if err != nil {
+		return err
+	}
 	for _, f := range findings {
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO credential_findings(owner,name,sha,path,line,kind,value) VALUES(?,?,?,?,?,?,?)`,
 			owner, name, sha, f.Path, f.Line, f.Kind, f.Value); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO credential_finding_epochs(finding_id,epoch)
+			SELECT rowid,? FROM credential_findings WHERE owner=? AND name=? AND sha=? AND path=? AND line=? AND kind=? AND value=?
+			ON CONFLICT(finding_id) DO UPDATE SET epoch=excluded.epoch`,
+			epoch, owner, name, sha, f.Path, f.Line, f.Kind, f.Value); err != nil {
 			return err
 		}
 		if err := saveCredentialReview(ctx, tx, f.Kind, f.Path, f.Value); err != nil {
@@ -140,6 +210,11 @@ func (s *Store) SaveCredentialCommit(ctx context.Context, owner, name, sha strin
 	}
 	if complete {
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO credential_commits(owner,name,sha) VALUES(?,?,?)`, owner, name, sha); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO credential_commit_epochs(commit_id,epoch)
+			SELECT rowid,? FROM credential_commits WHERE owner=? AND name=? AND sha=?
+			ON CONFLICT(commit_id) DO UPDATE SET epoch=excluded.epoch`, epoch, owner, name, sha); err != nil {
 			return err
 		}
 	}
@@ -197,6 +272,10 @@ func QueryCredentialFindings(ctx context.Context, db *sql.DB, owner, name, searc
 		return p, err
 	}
 	defer tx.Rollback()
+	if err := tx.QueryRowContext(ctx, `SELECT engine,epoch,rescan_pending FROM credential_scanner_state WHERE id=1`).
+		Scan(&p.Engine, &p.RescanEpoch, &p.RescanPending); err != nil {
+		return p, err
+	}
 	rows, err := tx.Query(`SELECT state,count(*) FROM credential_queue`+where+` GROUP BY state`, args...)
 	if err != nil {
 		return p, err
@@ -226,7 +305,9 @@ func QueryCredentialFindings(ctx context.Context, db *sql.DB, owner, name, searc
 	if readErr != nil {
 		return p, readErr
 	}
-	if err = tx.QueryRow(`SELECT count(*) FROM credential_commits`+where, args...).Scan(&p.ScannedCommits); err != nil {
+	if err = tx.QueryRow(`SELECT count(*) FROM credential_commits c
+		LEFT JOIN credential_commit_epochs e ON e.commit_id=c.rowid`+where+
+		` AND COALESCE(e.epoch,0)=(SELECT epoch FROM credential_scanner_state WHERE id=1)`, args...).Scan(&p.ScannedCommits); err != nil {
 		return p, err
 	}
 	where = ` WHERE (?='' OR f.owner=? COLLATE NOCASE) AND (?='' OR f.name=? COLLATE NOCASE)
@@ -234,19 +315,26 @@ func QueryCredentialFindings(ctx context.Context, db *sql.DB, owner, name, searc
 	search = strings.ToLower(search)
 	args = []any{credentialrules.Version, owner, owner, name, name, search, search}
 	from := ` FROM credential_findings f LEFT JOIN credential_reviews r
-		ON r.kind=f.kind AND r.path=f.path AND r.value=f.value AND r.version=?`
-	if err = tx.QueryRow(`SELECT count(*)`+from+where+` AND COALESCE(r.accepted,0)=0`, args...).Scan(&p.Suppressed); err != nil {
+		ON r.kind=f.kind AND r.path=f.path AND r.value=f.value AND r.version=?
+		LEFT JOIN credential_finding_epochs e ON e.finding_id=f.rowid
+		CROSS JOIN credential_scanner_state scanner`
+	active := `COALESCE(e.epoch,0)=scanner.epoch`
+	provider := `(substr(f.kind,1,9)='gitleaks:' OR substr(f.kind,1,12)='betterleaks:')`
+	accepted := `(` + active + ` AND (` + provider + ` OR r.accepted=1))`
+	reason := `CASE WHEN NOT (` + active + `) THEN 'superseded_scan'
+		WHEN ` + provider + ` THEN '' ELSE COALESCE(r.reason,'awaiting_review') END`
+	if err = tx.QueryRow(`SELECT count(*)`+from+where+` AND NOT COALESCE(`+accepted+`,0)`, args...).Scan(&p.Suppressed); err != nil {
 		return p, err
 	}
 	if !includeSuppressed {
-		where += ` AND r.accepted=1`
+		where += ` AND ` + accepted
 	}
 	selectSQL := `SELECT f.owner,f.name,f.sha,f.path,f.line,f.kind,f.value,1 AS occurrences,
-		COALESCE(r.accepted,0)=0 AS suppressed,COALESCE(r.reason,'awaiting_review') AS suppression_reason` + from + where
+		NOT COALESCE(` + accepted + `,0) AS suppressed,` + reason + ` AS suppression_reason` + from + where
 	if grouped {
 		selectSQL = `SELECT f.owner,f.name,min(f.sha) AS sha,f.path,f.line,f.kind,f.value,
-			count(DISTINCT f.sha) AS occurrences,COALESCE(r.accepted,0)=0 AS suppressed,COALESCE(r.reason,'awaiting_review') AS suppression_reason` +
-			from + where + ` GROUP BY f.owner,f.name,f.path,f.line,f.kind,f.value`
+			count(DISTINCT f.sha) AS occurrences,NOT COALESCE(` + accepted + `,0) AS suppressed,` + reason + ` AS suppression_reason` +
+			from + where + ` GROUP BY f.owner,f.name,f.path,f.line,f.kind,f.value,suppressed,suppression_reason`
 	}
 	if err = tx.QueryRow(`SELECT count(*) FROM (`+selectSQL+`)`, args...).Scan(&p.Total); err != nil {
 		return p, err

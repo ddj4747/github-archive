@@ -6,6 +6,7 @@ services:
         GO_VERSION: ${GO_VERSION:-1.27.4}
     image: github-archive:local
     restart: unless-stopped
+    init: true
     environment:
       - GITHUB_TOKEN
     volumes:

@@ -38,6 +38,16 @@ the archive. Stop both old services before this first upgrade, then start the
 updated collector and panel together. Keep the existing GitHub credential
 available when recreating the collector, as described below.
 
+The image includes digest-pinned Betterleaks 1.10.1 for offline credential scans.
+Live credential validation is explicitly disabled. Compose uses an init process
+for the collector so canceled scanner descendants are reaped.
+No scanner installation or extra mount is needed inside the containers.
+After rebuilding and restarting both services, the collector backfills using
+the new rules. **Credentials → Rescan all commits** queues a full recheck of all
+retained commits without resetting events or commit-user/email history. The
+panel does not perform scans itself. Preserve the `repos/` mirrors: the SQLite
+databases alone are insufficient to rescan source history.
+
 For public targets no token is required. Optionally set `GITHUB_TOKEN` in the
 shell that runs Compose for private targets and higher API limits. The
 authenticated user feed is skipped when no token is available. Do not add a

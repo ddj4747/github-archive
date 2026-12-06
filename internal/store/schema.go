@@ -38,6 +38,11 @@ func Apply(db *sql.DB) error {
 			generation INTEGER NOT NULL DEFAULT 1,
 			dispatched_generation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner,name)
 		)`,
+		`CREATE TABLE IF NOT EXISTS credential_rescan_requests (
+			id INTEGER PRIMARY KEY CHECK(id=1), requested INTEGER NOT NULL DEFAULT 0,
+			dispatched INTEGER NOT NULL DEFAULT 0
+		)`,
+		`INSERT OR IGNORE INTO credential_rescan_requests(id) VALUES(1)`,
 		`CREATE INDEX IF NOT EXISTS ref_changes_credential_old_roots ON ref_changes(owner COLLATE NOCASE,name COLLATE NOCASE,old_sha)`,
 		`CREATE INDEX IF NOT EXISTS ref_changes_credential_new_roots ON ref_changes(owner COLLATE NOCASE,name COLLATE NOCASE,new_sha)`,
 		`DROP TRIGGER IF EXISTS credential_event_enqueue`,
@@ -129,7 +134,32 @@ func applyCredentialSchema(db *sql.DB) error {
 			return err
 		}
 	}
+	if err := applyCredentialRescanSchema(db); err != nil {
+		return err
+	}
 	return applyCredentialReviewSchema(db)
+}
+
+func applyCredentialRescanSchema(db *sql.DB) error {
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS credential_scanner_state (
+			id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL DEFAULT 0,
+			engine TEXT NOT NULL DEFAULT '', rescan_pending INTEGER NOT NULL DEFAULT 0,
+			last_request INTEGER NOT NULL DEFAULT 0
+		)`,
+		`INSERT OR IGNORE INTO credential_scanner_state(id) VALUES(1)`,
+		`CREATE TABLE IF NOT EXISTS credential_finding_epochs (
+			finding_id INTEGER PRIMARY KEY, epoch INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS credential_commit_epochs (
+			commit_id INTEGER PRIMARY KEY, epoch INTEGER NOT NULL
+		)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Reviews are derived annotations. Never delete or rewrite archived findings

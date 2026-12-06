@@ -23,6 +23,11 @@ import (
 // returning. The caller must not close the Store until Run has returned.
 // One collector per archive is required, as with the poll scheduler.
 func Run(ctx context.Context, root string, db *store.Store, repos []model.Repository) error {
+	// Legacy full-tree markers cannot satisfy the curated diff-scan policy.
+	// Store records durable, idempotent rescan intent and keeps old raw rows.
+	if err := db.PrepareCredentialScanner(ctx, scannerPolicy); err != nil {
+		return err
+	}
 	if err := db.RecoverCredentialJobs(ctx); err != nil {
 		return err
 	}
@@ -73,7 +78,7 @@ func worker(ctx context.Context, root string, db *store.Store) {
 			finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			err = db.FinishCredentials(finishCtx, j, failure, time.Now())
 			cancel()
-			if err == nil || !pause(ctx) {
+			if err == nil || errors.Is(err, store.ErrCredentialScanSuperseded) || !pause(ctx) {
 				break
 			}
 		}
@@ -159,25 +164,46 @@ func scanRepository(ctx context.Context, root string, db *store.Store, j store.C
 	// across retries because each fully scanned commit is saved immediately.
 	passCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
+	engine, err := newBetterleaksEngine(passCtx, mirror)
+	if err != nil {
+		var failure engineError
+		if errors.As(err, &failure) {
+			return string(failure)
+		}
+		return "cancelled"
+	}
+	defer engine.Close()
 	failure := ""
 	visit := func(sha string) error {
 		if !validSHA(sha) {
 			return errors.New("invalid object id")
 		}
-		done, err := db.CredentialCommitScanned(passCtx, j.Owner, j.Name, sha)
+		done, err := db.CredentialJobCommitScanned(passCtx, j, sha)
 		if err != nil || done {
 			return err
 		}
-		findings, complete, scanErr := scanCommit(passCtx, mirror, sha)
-		if err := db.SaveCredentialCommit(passCtx, j.Owner, j.Name, sha, findings, complete); err != nil {
+		if err := engine.checkPatchBudget(passCtx, sha, maxCommitBytes); err != nil {
+			failure = "git_read_failed"
+			if errors.Is(err, errUnsupported) {
+				failure = "unsupported_or_oversized"
+			}
+			// Other retained commits can still make durable progress.
+			return passCtx.Err()
+		}
+		findings, complete, scanErr := engine.scan(passCtx, sha)
+		if err := db.SaveCredentialJobCommit(passCtx, j, sha, findings, complete); err != nil {
 			return err
 		}
 		if scanErr != nil {
-			if errors.Is(scanErr, errUnsupported) {
-				failure = "unsupported_or_oversized"
-			} else if failure == "" {
-				failure = "git_read_failed"
+			var engineFailure engineError
+			if errors.As(scanErr, &engineFailure) {
+				failure = string(engineFailure)
+			} else {
+				failure = "betterleaks_scan_failed"
 			}
+			// A broken engine/report must not mark other commits complete.
+			// Previously saved commits remain durable for the next retry.
+			return scanErr
 		}
 		return passCtx.Err()
 	}
@@ -188,6 +214,12 @@ func scanRepository(ctx context.Context, root string, db *store.Store, j store.C
 		return err
 	}, visit)
 	if err != nil {
+		if errors.Is(err, store.ErrCredentialScanSuperseded) {
+			return "cancelled"
+		}
+		if failure != "" {
+			return failure
+		}
 		return "git_read_failed"
 	}
 	if failure == "" {
@@ -324,7 +356,8 @@ func splitNUL(data []byte, atEOF bool) (int, []byte, error) {
 	return 0, nil, nil
 }
 
-// scanCommit bounds a whole tree's bytes, entries, findings, and wall time.
+// scanCommit is the legacy compatibility helper, not the production engine.
+// It bounds a whole tree's bytes, entries, findings, and wall time.
 // Symlinks are scanned as link text, not followed. Gitlinks are unsupported and
 // leave the commit incomplete. Binary blobs get the same ASCII signature scan.
 // LFS pointers are scanned as text; external LFS payloads are unsupported.

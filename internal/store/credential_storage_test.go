@@ -57,6 +57,9 @@ func legacyCredentialArchive(t *testing.T, root string) *sql.DB {
 		`DROP TABLE archive_metadata`,
 		`DROP TABLE credential_dispatches`,
 		`DROP TABLE credential_storage_migrations`,
+		`DROP TABLE credential_scanner_state`,
+		`DROP TABLE credential_finding_epochs`,
+		`DROP TABLE credential_commit_epochs`,
 		`CREATE TRIGGER credential_event_enqueue AFTER INSERT ON activity_events
 			WHEN NEW.repo_owner<>'' AND NEW.repo_name<>''
 			BEGIN INSERT INTO credential_queue(owner,name) VALUES(NEW.repo_owner,NEW.repo_name)
@@ -92,7 +95,8 @@ func legacyCredentialArchive(t *testing.T, root string) *sql.DB {
 func archiveContents(t *testing.T, db *sql.DB) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	for _, table := range []string{"activity_events", "ref_changes", "ref_observations", "ref_tip_dates", "discovered_repositories", "poll_cursors"} {
+	for _, table := range []string{"activity_events", "ref_changes", "ref_observations", "ref_tip_dates", "discovered_repositories", "poll_cursors",
+		"commit_user_queue", "commit_user_commits", "commit_user_evidence", "commit_user_pushes", "commit_user_push_links"} {
 		rows, err := db.Query(`SELECT * FROM ` + table + ` ORDER BY rowid`)
 		if err != nil {
 			t.Fatal(err)
@@ -122,7 +126,7 @@ func archiveContents(t *testing.T, db *sql.DB) map[string]string {
 
 func assertCredentialSeparation(t *testing.T, s *Store) {
 	t.Helper()
-	for _, table := range []string{"credential_findings", "credential_commits", "credential_queue", "credential_reviews", "credential_review_progress", "credential_migrations", "credential_storage_migrations", "credential_dispatches"} {
+	for _, table := range []string{"credential_findings", "credential_commits", "credential_queue", "credential_reviews", "credential_review_progress", "credential_migrations", "credential_storage_migrations", "credential_dispatches", "credential_scanner_state", "credential_finding_epochs", "credential_commit_epochs"} {
 		var main, side int
 		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&main); err != nil {
 			t.Fatal(err)

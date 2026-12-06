@@ -62,9 +62,9 @@
 </form><div class="panel-foot">Dates use the archive observation or a matching GitHub push. For older entries, the tip commit date is shown when available. It can predate the ref change.</div><div id="ref-list" class="ref-list"><div class="state">Loading ref changes…</div></div><div class="pagination"><span id="ref-page-label">Page 1</span><div><button class="button subtle" type="button" id="ref-prev">Previous</button><button class="button subtle" type="button" id="ref-next">Next</button></div></div></div>
         </section>
         <section class="page" id="page-credentials" aria-labelledby="credentials-title" hidden>
-          <div class="page-heading"><div><div class="eyebrow">LOCAL SCANNER <span> / </span> FINDINGS</div><h1 id="credentials-title">Credentials<span class="heading-period">.</span></h1><p>Potential secrets found in retained repository history.</p></div></div>
+          <div class="page-heading"><div><div class="eyebrow">LOCAL SCANNER <span> / </span> FINDINGS</div><h1 id="credentials-title">Credentials<span class="heading-period">.</span></h1><p>Potential secrets found in retained repository history.</p></div><button class="button secondary" id="credential-rescan" type="button">Rescan all commits</button></div>
           <div class="panel">
-            <div class="panel-foot">Background workers scan archived commits, including older history. Findings are heuristic, not verified credentials. Identical findings across commits are combined. Values are stored locally in <code>credentials.sqlite</code>; expand a finding to view it.</div>
+            <div class="panel-foot">Betterleaks scans retained commit changes locally with its built-in rules and token-efficiency filters. Credential validation is explicitly disabled; no uploads. Rescan all commits rechecks all known repositories, regardless of these filters; the collector must be running with Betterleaks installed. Superseded findings remain available under Show filtered candidates. Values stay in <code>credentials.sqlite</code>; expand a finding to view it.</div>
             <p id="credential-status" class="credential-status" role="status" aria-live="polite">Loading scanner status…</p>
             <form id="credential-filter" class="filters">
               <label>Owner<input name="owner" placeholder="Repository owner" autocomplete="off"></label>

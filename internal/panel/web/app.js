@@ -477,10 +477,16 @@ async function loadCredentials(quiet = false) {
     const result = await request("/api/credentials?" + query({ ...state.credentialFilters, grouped: 1, limit: pageSize, offset }));
     if (serial !== state.credentialRequest || state.route !== "credentials") return false;
     const queue = result.queue || {};
-    text("#credential-status", number(result.scanned_commits) + " commits scanned · " +
+    const engineLabel = result.engine !== undefined && !String(result.engine).startsWith("betterleaks")
+      ? "Legacy results — awaiting Betterleaks" : "Betterleaks";
+    let scannerStatus = engineLabel + " · " + number(result.scanned_commits) + " commits scanned · " +
       number(queue.pending) + " repositories queued · " + number(queue.running) + " running · " +
       number(queue.failed) + " failed / awaiting retry · " + number(result.suppressed || 0) +
-      (state.credentialFilters.include_suppressed ? " low-confidence candidates" : " low-confidence candidates hidden"));
+      (state.credentialFilters.include_suppressed ? " filtered / superseded candidates" : " filtered / superseded candidates hidden");
+    if (result.rescan_pending) scannerStatus += " · full rescan in progress (run " + number(result.rescan_epoch) + ")";
+    if (result.scanner_unavailable > 0) scannerStatus += " · Betterleaks is unavailable to the collector. Install it or set BETTERLEAKS_BIN, restart the collector, then rescan.";
+    if (result.scanner_incompatible > 0) scannerStatus += " · Incompatible Betterleaks version. Use the supported Betterleaks 1.10.1 release, then rescan.";
+    text("#credential-status", scannerStatus);
     const items = asArray(result.items), key = JSON.stringify(items);
     if (list.dataset.renderKey !== key) {
       const expanded = new Set($$("details[open]", list).map(el => el.dataset.findingKey));
@@ -1236,6 +1242,24 @@ $("#credential-filter").addEventListener("reset", () => {
 });
 $("#credential-prev").addEventListener("click", () => { state.credentialOffset = Math.max(0, state.credentialOffset - pageSize); loadCredentials(); });
 $("#credential-next").addEventListener("click", () => { state.credentialOffset += pageSize; loadCredentials(); });
+$("#credential-rescan").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "Queueing rescan…";
+  try {
+    const result = await request("/api/credentials/rescan", { method: "POST" });
+    state.credentialOffset = 0;
+    ++state.credentialRequest;
+    notice("Full credential rescan queued for " + number(result.repositories) +
+      " repositories. All retained commits will be checked again, regardless of filters. The collector processes this queue.");
+    if (state.route === "credentials") await loadCredentials();
+  } catch (error) {
+    notice("Could not queue credential rescan: " + friendlyError(error), true);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Rescan all commits";
+  }
+});
 let commitUserSearchTimer;
 function applyCommitUserFilters() {
   clearTimeout(commitUserSearchTimer);

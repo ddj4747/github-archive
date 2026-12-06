@@ -80,10 +80,11 @@ func runJob(t *testing.T, root string, db *store.Store) string {
 }
 
 func TestRetainedHistoryBackfillRestartAndDedup(t *testing.T) {
+	useFakeScanner(t, "fixture")
 	root, mirror, db := testMirror(t)
 	ctx := context.Background()
-	blob := testBlob(t, mirror, []byte("PUBLIC=not-a-credential\nDATABASE_PASSWORD=orchard-saffron-velvet-92\n"))
-	binary := testBlob(t, mirror, []byte("\x00fixture\x00ghp_abcdefghijklmnopqrstuvwxyz0123456789\x00"))
+	blob := testBlob(t, mirror, []byte("PUBLIC=not-a-credential\nGITHUB_TOKEN="+fixturePAT+"\n"))
+	binary := testBlob(t, mirror, []byte("\x00fixture\x00"+fixturePAT+"\x00"))
 	tree := "100644 blob " + blob + "\t.env.production.local\x00"
 	first := testCommit(t, mirror, tree, "")
 	second := testCommit(t, mirror, tree+"100644 blob "+binary+"\tbinary.dat\x00", first)
@@ -102,15 +103,15 @@ func TestRetainedHistoryBackfillRestartAndDedup(t *testing.T) {
 	}
 	envCommits := map[string]bool{}
 	for _, finding := range page.Items {
-		if finding.Path == ".env.production.local" && finding.Kind == "secret_assignment" {
+		if finding.Path == ".env.production.local" && finding.Kind == "betterleaks:github-pat" {
 			envCommits[finding.SHA] = true
 			if finding.Line != 2 {
 				t.Fatal("wrong line")
 			}
 		}
 	}
-	if len(envCommits) != 3 {
-		t.Fatalf("unchanged blob lost attribution: %d commits", len(envCommits))
+	if len(envCommits) != 2 || envCommits[second] {
+		t.Fatalf("diff attribution: count=%d unchanged=%v", len(envCommits), envCommits[second])
 	}
 	total := page.Total
 	// Delete a blob only in this isolated fixture. Completed commits must not
@@ -137,7 +138,7 @@ func TestRetainedHistoryBackfillRestartAndDedup(t *testing.T) {
 }
 
 func TestPartialOversizedSymlinkSubmoduleAndLFS(t *testing.T) {
-	root, mirror, db := testMirror(t)
+	_, mirror, _ := testMirror(t)
 	secret := testBlob(t, mirror, []byte("api_key='orchard-saffron-velvet-92'\n"))
 	oversized := testBlob(t, mirror, bytes.Repeat([]byte("x"), maxBlobBytes+1))
 	lfs := testBlob(t, mirror, []byte("version https://git-lfs.github.com/spec/v1\noid sha256:fixture\nsize 999\n"))
@@ -147,21 +148,13 @@ func TestPartialOversizedSymlinkSubmoduleAndLFS(t *testing.T) {
 		"160000 commit "+parent+"\tdependency\x00"+
 		"100644 blob "+lfs+"\tlfs.dat\x00"+
 		"120000 blob "+secret+"\tsymlink\x00", parent)
-	testGit(t, mirror, nil, "update-ref", "refs/heads/main", sha)
-	ctx := context.Background()
-	for range 2 {
-		if err := db.EnqueueCredentials(ctx, "owner", "repo"); err != nil {
-			t.Fatal(err)
-		}
-		if failure := runJob(t, root, db); failure != "unsupported_or_oversized" {
-			t.Fatalf("partial scan status: %s", failure)
-		}
+	// Retain the old helper's compatibility tests, but it is no longer the
+	// production engine (which uses curated Betterleaks diff scanning).
+	findings, complete, err := scanCommit(context.Background(), mirror, sha)
+	if err != errUnsupported || complete || len(findings) != 3 {
+		t.Fatalf("partial legacy helper: count=%d complete=%v err=%v", len(findings), complete, err)
 	}
-	page, err := db.ListCredentials("", "", "", 100, 0)
-	if err != nil || page.Queue.Failed != 1 || page.ScannedCommits != 1 || page.Total != 5 {
-		t.Fatalf("partial: total=%d commits=%d queue=%+v err=%v", page.Total, page.ScannedCommits, page.Queue, err)
-	}
-	for _, finding := range page.Items {
+	for _, finding := range findings {
 		if finding.Path == "symlink" && finding.Value != "orchard-saffron-velvet-92" {
 			t.Fatal("symlink was not scanned as plain data")
 		}
@@ -169,6 +162,7 @@ func TestPartialOversizedSymlinkSubmoduleAndLFS(t *testing.T) {
 }
 
 func TestUnpinnedRefAncestryAndMissingMirrorRetry(t *testing.T) {
+	useFakeScanner(t, "fixture")
 	root, mirror, db := testMirror(t)
 	blob := testBlob(t, mirror, []byte("client_secret=orchard-saffron-velvet-92\n"))
 	first := testCommit(t, mirror, "100644 blob "+blob+"\t.env\x00", "")

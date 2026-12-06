@@ -221,8 +221,22 @@ without erasing previously indexed identities.
 
 ### Credential scanning
 
-The collector runs two background credential-scanning workers independently
-of its polling loop. A durable SQLite queue receives repository work from
+The collector runs two background Betterleaks workers independently of its
+polling loop. [Betterleaks is the original Gitleaks author's successor](https://www.aikido.dev/blog/betterleaks-gitleaks-successor),
+with updated provider rules and token-efficiency filters. Docker includes
+stable Betterleaks 1.10.1, pinned by image digest. Host runs use the same verified
+version on `PATH`, or an absolute executable path in `BETTERLEAKS_BIN`.
+For Windows:
+
+```powershell
+winget install --id Betterleaks.Betterleaks --exact --version 1.10.1
+# Restart your terminal after installation, then check:
+betterleaks version
+```
+
+The scanner does not silently fall back to Gitleaks or the old detector if Betterleaks is
+missing or fails. Jobs remain retryable and the panel shows unavailable-scanner
+guidance. A durable SQLite queue receives repository work from
 archived events and ref changes. Findings, scan queue, completed-commit tracking,
 and precision reviews are stored in `<data_root>/credentials.sqlite`, separately
 from events and ref history in `<data_root>/archive.sqlite`. Under the default
@@ -245,23 +259,48 @@ the same file/line across commits are combined, with a matching-commit count.
 Owner, repository, and text filters apply before pagination. The tab refreshes
 automatically and
 shows queued, running, and failed work. The collector must be running to scan;
-the panel browses the results and applies the current precision rules to older findings.
+the panel only browses results and queues requests.
+
+Use **Rescan all commits** in the Credentials tab to bypass completed scan
+markers for **every known repository**, regardless of the current list filters.
+The request is durable and repeated clicks during a queued/running full rescan
+coalesce. Clicking also expedites failed jobs; if only failures remain, it starts
+a fresh full pass instead of leaving completed work blocked behind them.
+Old running workers cannot restore superseded results or finish a
+new run's job. Event history, cursors, mirrors, and commit-user/email history
+are untouched. Old raw findings remain available under **Show filtered
+candidates**, labeled `superseded_scan`; the default list shows current results.
+The collector also requests a one-time full rescan when adopting the new
+Betterleaks scanner policy.
 
 Scanning reads local retained Git history, including preservation refs, and
 does not execute archived code, download additional repositories, or validate
-credentials against external services. Findings are heuristic and can include
+credentials against external services. Live validation is explicitly disabled
+with `--validation=false`; validation debugging and unsafe auto-loading of
+repository configuration are also disabled. Findings are heuristic and can include
 examples or false positives. Actual values are stored in `credentials.sqlite`,
 not application logs.
 
-Detection covers literal secret assignments, common GitHub/AWS/Google/Stripe/
-Slack/OpenAI/npm/GitLab tokens, private keys, and credential-bearing database
-connection strings. It ignores code references, function calls, booleans,
-placeholders, environment-variable interpolation, and other low-confidence
-values. `.env` variants and common credential config files are inspected for
-credential contents; their names alone do not prove a leak. Conservative
-heuristics can miss short, weak, or unusual secrets.
+Detection uses Betterleaks' built-in provider rules, generic secret rules,
+token-efficiency filters, and curated allowlists. `.env` files and inline keys are scanned as
+content, not automatically reported wholesale because of their filename.
+Repository-supplied Betterleaks/Gitleaks configuration, ignore files, and inline allow
+comments cannot disable scans of archived data. Findings use
+`betterleaks:<rule-id>` types and are not passed back through the old homegrown
+suppression heuristics. Composite credential components, such as a paired AWS
+secret access key, are retained separately with their reported locations.
+Neither Betterleaks nor this application proves that a
+reported credential is live; examples, revoked keys, and false positives can
+still appear.
 
-Existing findings are reclassified locally without rereading commits. Review
+Each unscanned commit's changes are inspected, including root commits and
+merge-resolution changes. A secret carried unchanged into later commits is
+not repeatedly reported for every descendant snapshot. Counts therefore
+describe matching change commits, not every snapshot containing the value.
+Retained old/deleted tips are included; unavailable Git objects cannot be
+reconstructed from SQLite alone.
+
+Legacy findings can still be reclassified locally without rereading commits. Review
 decisions are versioned metadata; raw findings and scanned-commit records are
 preserved. Low-confidence candidates are hidden by default. Select **Show
 filtered candidates** to inspect them and their filtering reasons.
@@ -277,7 +316,8 @@ review annotations; it does not delete archived findings or reset scan progress.
 The command also accepts older standalone archive files that still contain
 the legacy credential tables.
 
-To start credential scanning over, stop the collector and panel, remove only
+The rescan button is the normal way to start scanning over without deleting
+files. For a complete scanner-database reset, stop the collector and panel, remove only
 `credentials.sqlite` and any accompanying `credentials.sqlite-wal` and
 `credentials.sqlite-shm` files, then restart both services. Known repositories
 are queued again automatically. Keep `archive.sqlite` and the mirror directories:
@@ -285,11 +325,16 @@ they contain the activity history and source objects needed for the rescan.
 Normal backups and moves should include the complete data directory, including
 both databases and their SQLite sidecars.
 
-Reads are bounded to 4 MiB per blob, 64 MiB and 100,000 entries per commit.
-Unsupported submodule/LFS payloads, oversized inputs, missing mirrors, and Git
-read failures leave work visibly incomplete and retryable; partial findings
-are retained without marking that commit scanned. Only objects already in
-the local mirror can be inspected.
+Each commit's diff is limited to 64 MiB before invoking Betterleaks. Reports are
+limited to 16 MiB, 4,096 findings, and 8 MiB of retained finding data; individual
+values are capped at 64 KiB. Scanner processes are bounded and cancelable.
+Oversized diffs remain incomplete while other commits can still make progress.
+Failed, malformed,
+or oversized reports do not mark a commit checked. Submodule repositories and
+external LFS payloads are not downloaded. Only objects already in the local
+mirror can be inspected. Back up the entire archive directory: a ZIP of only
+the two SQLite files preserves results and history indexes, not the Git
+objects required for a real rescan.
 
 For Docker deployment, including an authenticated HTTPS setup for a server and
 domain, see [DOCKER.md](DOCKER.md).

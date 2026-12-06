@@ -29,6 +29,16 @@ independent of credential scans. Rebuild and restart both services after adding
 the feature; only the collector runs its backfill workers. A newly opened tab
 can initially be empty while older retained history is indexed.
 
+Credential scans use Betterleaks 1.10.1 (included in the Docker image; the same
+verified version on PATH or BETTERLEAKS_BIN for host runs). Live validation
+is explicitly disabled; no credentials are sent to providers.
+Rebuild/restart both services when upgrading the
+engine. Use **Credentials → Rescan all commits** for a durable full recheck;
+do not remove databases for routine rescans. Old false-positive candidates are
+retained but hidden as superseded. Missing executables and failed scans stay
+retryable, and a stopped collector cannot process the queue. The rescan needs
+the preserved mirrors, not just a copy of the SQLite files.
+
 ## Check before changing a running service
 
 ```powershell
