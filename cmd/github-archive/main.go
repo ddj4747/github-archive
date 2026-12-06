@@ -14,6 +14,7 @@ import (
 	"githubarchive/internal/config"
 	"githubarchive/internal/github"
 	"githubarchive/internal/poll"
+	"githubarchive/internal/secretscan"
 	"githubarchive/internal/store"
 )
 
@@ -45,7 +46,32 @@ func (s *runtimeState) start(ctx context.Context) (context.CancelFunc, <-chan er
 	loopCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		done <- runLoop(loopCtx, s.config.DataRoot, s.config.Repositories, s.config.Users, s.token, s.db, s.client)
+		// Both services must stop and reap their children before reload closes
+		// the shared database handle.
+		pollDone := make(chan error, 1)
+		scanDone := make(chan error, 1)
+		go func() {
+			pollDone <- runLoop(loopCtx, s.config.DataRoot, s.config.Repositories, s.config.Users, s.token, s.db, s.client)
+		}()
+		go func() {
+			scanDone <- secretscan.Run(loopCtx, s.config.DataRoot, s.db, s.config.Repositories)
+		}()
+		var err error
+		select {
+		case err = <-pollDone:
+			cancel()
+			<-scanDone
+		case err = <-scanDone:
+			cancel()
+			pollErr := <-pollDone
+			if err == nil {
+				err = pollErr
+			}
+		}
+		if loopCtx.Err() != nil && (err == context.Canceled || err == context.DeadlineExceeded) {
+			err = nil
+		}
+		done <- err
 	}()
 	return cancel, done
 }

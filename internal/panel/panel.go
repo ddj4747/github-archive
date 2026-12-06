@@ -128,6 +128,7 @@ func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) 
 	p := &Server{configPath: path, root: c.DataRoot, db: db, allowBridge: allowBridge, trustedOrigin: trustedOrigin}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/config", p.configHandler)
+	mux.HandleFunc("/api/credentials", p.credentials)
 	mux.HandleFunc("/api/events", p.events)
 	mux.HandleFunc("/api/filter-options", p.filterOptions)
 	mux.HandleFunc("/api/event-state", p.eventState)

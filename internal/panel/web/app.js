@@ -7,7 +7,8 @@ const targetPageSize = 5;
 const peopleLookahead = 32;
 const searchIdleMs = 900;
 const state = { route: "overview", eventOffset: 0, refOffset: 0, targetOffset: 0, userOffset: 0, eventMore: false, refMore: false, targetMore: false, userMore: false, eventFilters: {}, refFilters: { sort: "newest" }, config: null, targets: null, repo: null, historyOffset: 0, historyMore: false, selectedSHA: "", sourcePath: "", sourceRequest: 0, searchRequest: 0, refreshing: false };
-const titles = { overview: "Overview", activity: "Activity", refs: "Ref history", targets: "Targets", repository: "Repository" };
+const titles = { overview: "Overview", activity: "Activity", refs: "Ref history", credentials: "Credentials", targets: "Targets", repository: "Repository" };
+Object.assign(state, { credentialOffset: 0, credentialFilters: {}, credentialRequest: 0 });
 
 function node(tag, className, value) {
   const element = document.createElement(tag);
@@ -376,6 +377,63 @@ async function loadRefs(quiet = false) {
   } catch (error) { if (requestID !== state.refRequest) return false; if (!quiet) { state.refMore = false; showState(list, "Could not load ref changes: " + friendlyError(error), true); } return false; }
   pageButton("ref", state.refOffset, state.refMore);
   return true;
+}
+async function loadCredentials(quiet = false) {
+  const serial = ++state.credentialRequest, offset = state.credentialOffset, list = $("#credential-list");
+  if (!quiet) showState(list, "Loading findings…");
+  try {
+    const result = await request("/api/credentials?" + query({ ...state.credentialFilters, limit: pageSize, offset }));
+    if (serial !== state.credentialRequest || state.route !== "credentials") return false;
+    const queue = result.queue || {};
+    text("#credential-status", number(result.scanned_commits) + " commits scanned · " +
+      number(queue.pending) + " repositories queued · " + number(queue.running) + " running · " +
+      number(queue.failed) + " failed / awaiting retry");
+    const items = asArray(result.items), key = JSON.stringify(items);
+    if (list.dataset.renderKey !== key) {
+      const expanded = new Set($$("details[open]", list).map(el => el.dataset.findingKey));
+      const focus = captureListFocus(list);
+      const focusedFinding = list.contains(document.activeElement) && document.activeElement.tagName === "SUMMARY"
+        ? document.activeElement.closest("details").dataset.findingKey : null;
+      clear(list);
+      if (!items.length) showState(list, "No findings match. Pending or failed scans may still contain unchecked history.");
+      const groups = new Map();
+      for (const finding of items) {
+        const repoKey = JSON.stringify([finding.owner, finding.name]);
+        let group = groups.get(repoKey);
+        if (!group) {
+          group = node("section", "credential-group");
+          const heading = node("h2"); heading.append(repoLink(finding)); group.append(heading);
+          groups.set(repoKey, group); list.append(group);
+        }
+        const details = node("details", "credential-finding");
+        details.dataset.findingKey = JSON.stringify([finding.owner, finding.name, finding.sha, finding.path, finding.line, finding.kind, finding.value]);
+        details.open = expanded.has(details.dataset.findingKey);
+        const summary = node("summary");
+        summary.append(node("strong", "", finding.kind || "Potential secret"),
+          node("span", "row-subtitle", finding.path + ":" + finding.line + " · " + String(finding.sha || "").slice(0, 12)));
+        const location = node("p", "row-subtitle", "Commit " + finding.sha);
+        details.append(summary, location, node("pre", "credential-value", finding.value));
+        group.append(details);
+      }
+      list.dataset.renderKey = key;
+      restoreListFocus(list, focus);
+      if (focusedFinding) {
+        const replacement = $$("details", list).find(el => el.dataset.findingKey === focusedFinding);
+        if (replacement) $("summary", replacement).focus({ preventScroll: true });
+      }
+    }
+    text("#credential-page-label", "Page " + (Math.floor(offset / pageSize) + 1) + " · " + number(result.total) + " findings");
+    $("#credential-prev").disabled = offset <= 0;
+    $("#credential-next").disabled = offset + items.length >= result.total;
+    return true;
+  } catch (error) {
+    if (serial === state.credentialRequest && !quiet) {
+      showState(list, "Could not load findings: " + friendlyError(error), true);
+      text("#credential-status", "Scanner status unavailable.");
+      $("#credential-next").disabled = true;
+    }
+    return false;
+  }
 }
 function same(a, b) { return String(a || "").toLowerCase() === String(b || "").toLowerCase(); }
 function asArray(value) { return Array.isArray(value) ? value : []; }
@@ -993,6 +1051,7 @@ function route() {
   if (state.route === "overview") loadOverview();
   if (state.route === "activity") { loadFilterOptions(); loadEvents(); }
   if (state.route === "refs") loadRefs();
+  if (state.route === "credentials") loadCredentials();
   if (state.route === "targets") loadTargets();
   if (state.route === "repository") { loadHistory(); loadRepoChanges(); }
 }
@@ -1067,6 +1126,19 @@ $("#ref-filter").addEventListener("reset", () => {
 $("#event-prev").addEventListener("click", () => { state.eventOffset = Math.max(0, state.eventOffset - pageSize); loadEvents(); });
 $("#event-next").addEventListener("click", () => { if (state.eventMore) { state.eventOffset += pageSize; loadEvents(); } });
 $("#ref-prev").addEventListener("click", () => { state.refOffset = Math.max(0, state.refOffset - pageSize); loadRefs(); });
+$("#credential-filter").addEventListener("submit", event => {
+  event.preventDefault();
+  state.credentialFilters = filters(event.currentTarget);
+  state.credentialOffset = 0;
+  loadCredentials();
+});
+$("#credential-filter").addEventListener("reset", () => {
+  state.credentialFilters = {};
+  state.credentialOffset = 0;
+  loadCredentials();
+});
+$("#credential-prev").addEventListener("click", () => { state.credentialOffset = Math.max(0, state.credentialOffset - pageSize); loadCredentials(); });
+$("#credential-next").addEventListener("click", () => { state.credentialOffset += pageSize; loadCredentials(); });
 $("#ref-next").addEventListener("click", () => { if (state.refMore) { state.refOffset += pageSize; loadRefs(); } });
 $("#target-prev").addEventListener("click", () => {
   state.targetOffset = Math.max(0, state.targetOffset - targetPageSize);
@@ -1223,6 +1295,7 @@ async function liveRefresh() {
       if (!browsing) {
         if (state.route === "activity") ok = (await loadEvents(true)) && ok;
         if (state.route === "refs") ok = (await loadRefs(true)) && ok;
+        if (state.route === "credentials") ok = (await loadCredentials(true)) && ok;
         if (state.route === "targets") ok = (await loadTargets(true)) && ok;
       }
     }

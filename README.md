@@ -8,6 +8,8 @@ browse retained commits after a branch deletion or force-push.
 - Browse archived commits and files, compare ref changes, and download a ZIP
   snapshot or Git bundle.
 - Filter and export events and ref changes as CSV or JSON.
+- Scan retained history for potential credentials and browse findings by
+  repository in the Credentials tab.
 
 ## Getting started
 
@@ -186,6 +188,39 @@ git switch --detach COMMIT_ID
 Replace `../archive.bundle` and `COMMIT_ID` with the actual bundle path and
 commit ID. To restore just one snapshot, extract its ZIP and follow that
 project's own installation instructions.
+
+### Credential scanning
+
+The collector runs two background credential-scanning workers independently
+of its polling loop. A durable SQLite queue receives repository work from
+archived events and ref changes. On startup, it also backfills older archived
+repositories. Completed repository/commit pairs are recorded so they are not
+scanned again after new events or restarts.
+
+Open **Credentials** to see potential leaks grouped by repository, with the
+commit, file, line, secret type, and expandable value. Owner, repository, and
+text filters apply before pagination. The tab refreshes automatically and
+shows queued, running, and failed work. The collector must be running to scan;
+the panel only reads the results.
+
+Scanning reads local retained Git history, including preservation refs, and
+does not execute archived code, download additional repositories, or validate
+credentials against external services. Findings are heuristic and can include
+examples or false positives. Actual values are stored in the local archive
+database, not application logs.
+
+Detection covers secret-named assignments, common GitHub/AWS/Google/Stripe/
+Slack/OpenAI/npm/GitLab tokens, private keys, and database connection strings.
+Nonempty `.env` and `.env.*` files (including example files) are also captured
+as file-level findings, regardless of variable names, as are common netrc,
+npm, PyPI, Git, AWS, and Docker credential config files. File-level values
+larger than 64 KiB are retained as a partial preview and remain incomplete.
+
+Reads are bounded to 4 MiB per blob, 64 MiB and 100,000 entries per commit.
+Unsupported submodule/LFS payloads, oversized inputs, missing mirrors, and Git
+read failures leave work visibly incomplete and retryable; partial findings
+are retained without marking that commit scanned. Only objects already in
+the local mirror can be inspected.
 
 For Docker deployment, including an authenticated HTTPS setup for a server and
 domain, see [DOCKER.md](DOCKER.md).

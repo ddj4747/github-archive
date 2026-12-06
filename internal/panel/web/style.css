@@ -41,3 +41,14 @@
 }
 #configured-users .target-row { padding-block: 9px; }
 .filters .ref-undated { flex: 1 1 auto; min-width: 0; align-self: center; }
+.credential-status { padding: 16px 22px 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.credential-group { border-top: 1px solid var(--line); padding: 16px 22px; min-width: 0; }
+.credential-group h2 { margin: 0 0 12px; }
+.credential-group h2 .repo-link { color: var(--accent); font-size: 16px; }
+.credential-finding { padding: 12px 0; border-top: 1px solid var(--line); }
+.credential-finding summary { cursor: pointer; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.credential-finding summary .row-subtitle { display: block; margin-left: 17px; }
+.credential-finding summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.credential-finding > p { margin-top: 12px; }
+.credential-value { max-height: 250px; user-select: text; }
+@media (max-width: 420px) { .topbar .live-status { display: none; } }
