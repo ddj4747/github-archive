@@ -65,6 +65,40 @@ func Diff(ctx context.Context, mirrorPath, remote, token string, repo model.Repo
 	return diffRemote(ctx, mirrorPath, remote, token, repo, previous)
 }
 
+// Unchanged reports whether the remote heads and tags still equal the saved
+// snapshot and every tip is already stored locally, so a fetch would add nothing.
+func Unchanged(ctx context.Context, mirrorPath, remote, token string, previous map[string]string) (bool, error) {
+	if err := ValidateGitHubRemote(remote); err != nil {
+		return false, err
+	}
+	return unchangedRemote(ctx, mirrorPath, remote, token, previous)
+}
+
+func unchangedRemote(ctx context.Context, mirrorPath, remote, token string, previous map[string]string) (bool, error) {
+	if previous == nil {
+		return false, nil
+	}
+	if _, err := os.Stat(mirrorPath); err != nil {
+		return false, nil
+	}
+	parser := &refStream{refs: make(map[string]string)}
+	if err := runGit(ctx, mirrorPath, token, parser, "ls-remote", "--heads", "--tags", "--refs", remote); err != nil {
+		return false, err
+	}
+	if len(parser.pending) != 0 || len(parser.refs) != len(previous) {
+		return false, nil
+	}
+	for ref, sha := range parser.refs {
+		if previous[ref] != sha {
+			return false, nil
+		}
+	}
+	if err := checkRefObjects(ctx, mirrorPath, token, parser.refs); err != nil {
+		return false, nil
+	}
+	return true, nil
+}
+
 func diffRemote(ctx context.Context, mirrorPath, remote, token string, repo model.Repository, previous map[string]string) ([]model.RefChange, map[string]string, error) {
 	parser := &refStream{refs: make(map[string]string)}
 	if err := runGit(ctx, mirrorPath, token, parser, "ls-remote", "--heads", "--tags", "--refs", remote); err != nil {

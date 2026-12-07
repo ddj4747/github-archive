@@ -64,11 +64,33 @@ If your configuration uses a different token environment variable, pass
 
 Git must also be on PATH. Press Ctrl+C to stop the process. Relative data
 paths resolve from the working directory. The default polling interval is one
-minute, and individual targets can override it. The process polls one target
-at a time and writes failures to that target's log. A large queue or GitHub
-rate limits can extend the time between successful polls.
-Each target poll has a 30-minute deadline so a stalled Git operation does not
-block the remaining targets indefinitely.
+minute, and individual targets can override it; for example, set
+`poll_interval: 30s` to check selected people more often. GitHub's event API
+can ask for a longer interval, which the collector honors. Failures are written
+to the target's log. Each target poll has a 30-minute deadline so a stalled Git
+operation does not block the remaining targets indefinitely.
+
+Targets are polled in tiers:
+
+1. People you added yourself, and explicitly listed repositories, poll at
+   their interval. When a selected person's feed shows a push, branch or tag
+   creation, or deletion in a tracked repository, that repository is polled
+   next. A new repository they own triggers an early discovery scan.
+2. People added through friend scans (`auto_added`) and their repositories
+   share one rotation. Its length is chosen automatically from how many there
+   are and how long a repository check currently takes, with a one-hour
+   minimum and no maximum; at about 3 seconds per check, 3,000 repositories
+   take roughly 80 minutes, and slower checks lengthen it. The polls are
+   spread evenly over that period instead of starting together. The
+   Statistics tab shows the current rotation, and the Workers tab shows what
+   the archiver is checking, scanning, and indexing.
+3. Remaining capacity rescans the selected people's repositories, longest
+   waiting first.
+
+Event feeds and discovery pages run one at a time. Up to four repository polls
+run at once, because most of their time is spent waiting on GitHub's Git
+servers. A repository whose remote branches and tags still match the last
+snapshot is not fetched again.
 
 To automatically archive repositories owned by a user, set
 `discover_repositories: true` for that user:
@@ -85,7 +107,8 @@ filters the repositories visible to the token by owner. The latter can include p
 token is permitted to list. It does not discover repositories owned by other
 accounts where the user merely contributed. Each discovered repository is
 queued for the same event and Git mirror polling as an explicitly configured
-repository, using the user's poll interval. Discovery and its queue are saved
+repository, in the same tier as the user. Selected people's repository lists
+are rescanned at most every 15 minutes. Discovery and its queue are saved
 in SQLite, so scans and pending repositories continue after restart. Disabling
 discovery stops automatic polling for that user but retains the existing
 archive. An explicitly listed repository continues to be polled independently.

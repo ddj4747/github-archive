@@ -23,6 +23,10 @@ func applyCommitUserSchema(db *sql.DB) error {
 		`CREATE TABLE IF NOT EXISTS commit_user_commits(owner TEXT COLLATE NOCASE,name TEXT COLLATE NOCASE,sha TEXT,subject TEXT NOT NULL,PRIMARY KEY(owner,name,sha))`,
 		`CREATE TABLE IF NOT EXISTS commit_user_evidence(owner TEXT COLLATE NOCASE,name TEXT COLLATE NOCASE,sha TEXT,role TEXT,person TEXT,email TEXT,at TEXT,source TEXT,event_id TEXT,subject TEXT,PRIMARY KEY(owner,name,sha,role,person,email,source,event_id))`,
 		`CREATE INDEX IF NOT EXISTS commit_user_evidence_commit ON commit_user_evidence(owner,name,sha)`,
+		// Lists identities in id order and covers the search columns without reading commit subjects.
+		`CREATE INDEX IF NOT EXISTS commit_user_evidence_identity ON commit_user_evidence(email,person,owner,name)`,
+		// Commit-date windows for panel statistics; one row per commit role.
+		`CREATE INDEX IF NOT EXISTS commit_user_evidence_committed ON commit_user_evidence(julianday(at)) WHERE role='committer'`,
 		`CREATE TABLE IF NOT EXISTS commit_user_pushes(owner TEXT COLLATE NOCASE,name TEXT COLLATE NOCASE,event_id TEXT,login TEXT COLLATE NOCASE,at TEXT,before_sha TEXT,head_sha TEXT,raw TEXT,complete INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,name,event_id))`,
 		`CREATE TABLE IF NOT EXISTS commit_user_push_links(owner TEXT COLLATE NOCASE,name TEXT COLLATE NOCASE,event_id TEXT,login TEXT COLLATE NOCASE,sha TEXT,at TEXT,PRIMARY KEY(owner,name,event_id,sha))`,
 		`CREATE INDEX IF NOT EXISTS commit_user_push_pending ON commit_user_pushes(owner,name,complete,event_id)`,

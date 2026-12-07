@@ -18,6 +18,7 @@ var fetchMirror = mirror.Fetch
 var readSnapshot = mirror.ReadSnapshot
 var diffRefs = mirror.Diff
 var writeSnapshot = mirror.WriteSnapshot
+var remoteUnchanged = mirror.Unchanged
 var repoEvents = github.RepoEvents
 
 func PollRepo(ctx context.Context, dataRoot, token string, repo model.Repository, db *store.Store, client *github.Client) error {
@@ -108,11 +109,18 @@ func PollRepo(ctx context.Context, dataRoot, token string, repo model.Repository
 }
 
 func pollGitRefs(ctx context.Context, dir, mirrorPath, remote, token string, repo model.Repository) ([]model.RefChange, map[string]string, error) {
-	if err := fetchMirror(ctx, mirrorPath, remote, token); err != nil {
-		return nil, nil, err
-	}
 	previous, err := readSnapshot(dir)
 	if err != nil {
+		return nil, nil, err
+	}
+	// Most polls find nothing new; one ls-remote then replaces fetch plus ls-remote.
+	if same, err := remoteUnchanged(ctx, mirrorPath, remote, token, previous); err == nil && same {
+		return nil, previous, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := fetchMirror(ctx, mirrorPath, remote, token); err != nil {
 		return nil, nil, err
 	}
 	return diffRefs(ctx, mirrorPath, remote, token, repo, previous)

@@ -24,7 +24,9 @@ manages targets and browses, filters, and exports the local archive.
   introduce go-github, go-git, or mattn/go-sqlite3.
 - Use the official GitHub REST API and Git on github.com. Access stays within
   the configured token's permissions. The collector has no listener. It
-  polls targets serially, bounds external work, and continues after failures.
+  polls feeds serially and at most a few repositories at once, prioritizes
+ selected people over auto-added friends, bounds external work, and continues
+ after failures.
 - Keep archived rows and objects. Do not prune mirrors, garbage collect them
   from the service, or rewrite historical data to match the current remote.
   Keep old tips under `refs/keep/<sha>` and preserve empty SHAs for absent tips.

@@ -7,7 +7,7 @@ const targetPageSize = 5;
 const peopleLookahead = 32;
 const searchIdleMs = 900;
 const state = { route: "overview", eventOffset: 0, refOffset: 0, targetOffset: 0, userOffset: 0, eventMore: false, refMore: false, targetMore: false, userMore: false, eventFilters: {}, refFilters: { sort: "newest" }, config: null, targets: null, repo: null, historyOffset: 0, historyMore: false, selectedSHA: "", sourcePath: "", sourceRequest: 0, searchRequest: 0, refreshing: false };
-const titles = { overview: "Overview", activity: "Activity", refs: "Ref history", credentials: "Credentials", "commit-users": "Commit users", targets: "Targets", repository: "Repository" };
+const titles = { overview: "Overview", statistics: "Statistics", workers: "Workers", activity: "Activity", refs: "Ref history", credentials: "Credentials", "commit-users": "Commit users", targets: "Targets", repository: "Repository" };
 Object.assign(state, { credentialOffset: 0, credentialFilters: {}, credentialRequest: 0 });
 Object.assign(state, { commitUserOffset: 0, commitUserFilters: {}, commitUserRequest: 0, commitUserMore: false, commitUserTyping: false });
 
@@ -1176,6 +1176,315 @@ function moveSearchSelection(delta) {
     if (selected) { $("#user-search").setAttribute("aria-activedescendant", button.id); button.scrollIntoView({ block: "nearest" }); }
   }
 }
+Object.assign(state, { statsRange: "24h", statsRequest: 0 });
+const svgNS = "http://www.w3.org/2000/svg";
+const statSeries = [["commits", "Commits", "series-commits"], ["events", "GitHub events", "series-events"], ["ref_changes", "Ref updates", "series-refs"]];
+function svgNode(tag, attributes = {}) {
+  const element = document.createElementNS(svgNS, tag);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
+  return element;
+}
+function svgText(x, y, value, anchor) {
+  const label = svgNode("text", { x, y, class: "chart-axis", "text-anchor": anchor });
+  label.textContent = value;
+  return label;
+}
+function bucketLabel(start, seconds) {
+  const date = new Date(start);
+  if (Number.isNaN(date.getTime())) return "";
+  if (seconds >= 86400) return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date);
+  if (seconds >= 21600) return new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit" }).format(date);
+  return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date);
+}
+function renderTimeline(container, series, seconds) {
+  clear(container);
+  if (!series.length) return showState(container, "No activity in this period.");
+  const width = 960, height = 230, left = 44, right = 8, top = 14, bottom = 28;
+  const plotWidth = width - left - right, plotHeight = height - top - bottom;
+  const max = Math.max(1, ...series.flatMap(bucket => statSeries.map(([key]) => Number(bucket[key]) || 0)));
+  const chart = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, class: "timeline-chart", role: "img", "aria-label": "Commits, GitHub events, and ref updates over time" });
+  for (const fraction of [0, 0.5, 1]) {
+    const y = top + plotHeight * (1 - fraction);
+    chart.append(svgNode("line", { x1: left, x2: width - right, y1: y, y2: y, class: "chart-grid" }), svgText(left - 8, y + 4, number(Math.round(max * fraction)), "end"));
+  }
+  const slot = plotWidth / series.length, bar = Math.max(1, (slot - 3) / statSeries.length), labelEvery = Math.ceil(series.length / 8);
+  series.forEach((bucket, index) => {
+    const x = left + index * slot + 1.5, group = svgNode("g", { class: "chart-bucket" }), title = svgNode("title");
+    const parts = statSeries.map(([key, label]) => label + ": " + number(bucket[key] || 0));
+    if (bucket.force_pushes) parts.push("Force-pushes: " + number(bucket.force_pushes));
+    title.textContent = bucketLabel(bucket.start, seconds) + "\n" + parts.join("\n");
+    group.append(title, svgNode("rect", { x: x - 1.5, y: top, width: slot, height: plotHeight, class: "chart-hit" }));
+    statSeries.forEach(([key, , className], offset) => {
+      const value = Number(bucket[key]) || 0, barHeight = value ? Math.max(2, plotHeight * value / max) : 0;
+      if (barHeight) group.append(svgNode("rect", { x: x + offset * bar, y: top + plotHeight - barHeight, width: Math.max(1, bar - 1), height: barHeight, rx: Math.min(2, bar / 3), class: className }));
+    });
+    if (bucket.force_pushes) group.append(svgNode("circle", { cx: x + (slot - 3) / 2, cy: top - 6, r: 4, class: "series-force" }));
+    chart.append(group);
+    if (index % labelEvery === 0) chart.append(svgText(x + (slot - 3) / 2, height - 8, bucketLabel(bucket.start, seconds), "middle"));
+  });
+  const legend = node("div", "chart-legend");
+  for (const [className, label] of [...statSeries.map(([, label, className]) => [className, label]), ["series-force", "Force-push"]]) {
+    const item = node("span", "legend-item"), swatch = node("span", "legend-swatch " + className);
+    swatch.setAttribute("aria-hidden", "true"); item.append(swatch, document.createTextNode(label)); legend.append(item);
+  }
+  container.append(chart, legend);
+}
+function renderBars(container, items, empty, label, value, detail) {
+  clear(container);
+  if (!items.length) return showState(container, empty);
+  const max = Math.max(1, ...items.map(value));
+  for (const item of items) {
+    const row = node("div", "bar-row"), head = node("div", "bar-head"), track = node("div", "bar-track"), fill = node("div", "bar-fill");
+    head.append(label(item), node("span", "bar-value", number(value(item))));
+    fill.style.width = Math.max(1, 100 * value(item) / max) + "%"; track.append(fill);
+    row.append(head, track);
+    if (detail) row.append(node("div", "row-subtitle", detail(item)));
+    container.append(row);
+  }
+}
+function renderHeatmap(container, grid) {
+  clear(container);
+  const rows = asArray(grid), max = Math.max(1, ...rows.flat().map(Number).filter(Number.isFinite));
+  const map = node("div", "heatmap"); map.setAttribute("role", "table"); map.setAttribute("aria-label", "Commits by weekday and hour");
+  map.append(node("span", "heat-label"));
+  for (let hour = 0; hour < 24; hour++) map.append(node("span", "heat-label heat-hour", hour % 3 === 0 ? String(hour).padStart(2, "0") : ""));
+  const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+  for (const day of [1, 2, 3, 4, 5, 6, 0]) {
+    const dayName = weekday.format(new Date(2024, 0, 7 + day));
+    map.append(node("span", "heat-label", dayName));
+    for (let hour = 0; hour < 24; hour++) {
+      const count = Number(rows[day]?.[hour]) || 0, cell = node("span", "heat-cell level-" + (count ? Math.ceil(4 * count / max) : 0));
+      cell.title = dayName + " " + String(hour).padStart(2, "0") + ":00 · " + number(count) + (count === 1 ? " commit" : " commits");
+      map.append(cell);
+    }
+  }
+  container.append(map);
+}
+function duration(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return "—";
+  if (value < 1) return Math.round(value * 1000) + " ms";
+  if (value < 90) return (Math.round(value * 10) / 10) + " s";
+  if (value < 5400) return Math.round(value / 60) + " min";
+  return (Math.round(value / 360) / 10) + " h";
+}
+function renderPolling(container, polling) {
+  clear(container);
+  const schedule = polling?.schedule, facts = [
+    ["Discovered repositories", number(polling?.discovered)],
+    ["Checked in the last hour", number(polling?.polled_hour)],
+    ["Checked in the last 24 hours", number(polling?.polled_day)],
+    ["Never checked yet", number(polling?.never)],
+    ["Oldest check", polling?.oldest ? compactTime(polling.oldest) : "—"],
+  ];
+  if (schedule) facts.push(
+    ["Selected targets", number(schedule.selected_targets)],
+    ["Friend repositories rotation", duration(schedule.friend_period_seconds) + " for " + number(schedule.friend_targets)],
+    ["Time between friend checks", duration(schedule.friend_spacing_ms / 1000)],
+    ["Average repository check", duration(schedule.average_repo_poll_ms / 1000)],
+    ["Checks running now", number(schedule.repositories_busy) + " of " + number(schedule.workers)],
+    ["Plan updated", compactTime(schedule.updated_at)],
+  );
+  for (const [label, value] of facts) {
+    const fact = node("div", "stat-fact");
+    fact.append(node("span", "", label), node("strong", "", value));
+    container.append(fact);
+  }
+  if (!schedule) container.append(node("p", "panel-description", "The archiver publishes its schedule after it starts with this version."));
+}
+async function loadStatistics(quiet = false) {
+  const requestID = ++state.statsRequest, range = state.statsRange;
+  for (const button of $$("[data-stats-range]")) button.setAttribute("aria-pressed", String(button.dataset.statsRange === range));
+  if (!quiet && !$("#stats-timeline").dataset.loaded) showState($("#stats-timeline"), "Loading statistics…");
+  try {
+    const result = await request("/api/statistics?" + query({ range, tz: -new Date().getTimezoneOffset() }));
+    if (requestID !== state.statsRequest || state.route !== "statistics") return true;
+    const summary = result.summary || {}, periodName = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" }[range];
+    $("#stats-status").hidden = true;
+    text("#stat-commits-hour", number(summary.commits_hour));
+    text("#stat-commits-day", number(summary.commits_day) + " in the last 24 hours");
+    text("#stat-events-hour", number(summary.events_hour));
+    text("#stat-events-day", number(summary.events_day) + " in the last 24 hours · " + number(summary.pushes_hour) + " pushes this hour");
+    text("#stat-refs-hour", number(summary.ref_changes_hour));
+    text("#stat-refs-day", number(summary.ref_changes_day) + " in the last 24 hours");
+    text("#stat-force", number(summary.force_pushes));
+    text("#stat-deletions", number(summary.deletions) + " deletions in the last " + periodName);
+    text("#stats-active", number(summary.active_repositories) + " active repositories and " + number(summary.active_people) + " active people in the last " + periodName + ".");
+    renderTimeline($("#stats-timeline"), asArray(result.series), Number(result.bucket_seconds) || 3600);
+    $("#stats-timeline").dataset.loaded = "true";
+    renderBars($("#stats-repos"), asArray(result.top_repositories), "No repository activity in this period.", repoLink,
+      repo => (repo.commits || 0) + (repo.events || 0) + (repo.ref_changes || 0),
+      repo => [number(repo.commits || 0) + " commits", number(repo.events || 0) + " events", number(repo.ref_changes || 0) + " ref updates"].join(" · "));
+    renderBars($("#stats-types"), asArray(result.event_types), "No GitHub events in this period.", item => node("span", "bar-label", eventName(item.label)), item => item.count || 0);
+    renderBars($("#stats-actors"), asArray(result.top_actors), "No GitHub events in this period.", item => node("span", "bar-label", item.label || "Unknown"), item => item.count || 0);
+    renderBars($("#stats-authors"), asArray(result.top_authors), "No archived commits in this period.", item => node("span", "bar-label", item.name || item.email || "Unknown"), item => item.commits || 0, item => item.email || "");
+    renderHeatmap($("#stats-heatmap"), result.heatmap);
+    const rewrites = asArray(result.recent_rewrites), list = $("#stats-rewrites"), key = JSON.stringify(rewrites);
+    if (list.dataset.renderKey !== key) {
+      clear(list);
+      if (!rewrites.length) showState(list, "No force-pushes or deletions in this period.");
+      else { for (const ref of rewrites) list.append(refRow(ref)); list.dataset.renderKey = key; }
+    }
+    renderPolling($("#stats-polling"), result.polling);
+    return true;
+  } catch (error) {
+    if (requestID !== state.statsRequest) return true;
+    const status = $("#stats-status");
+    status.textContent = "Could not load statistics: " + friendlyError(error); status.hidden = false;
+    if (!$("#stats-timeline").dataset.loaded) showState($("#stats-timeline"), "Statistics are unavailable.", true);
+    return false;
+  }
+}
+for (const button of $$("[data-stats-range]")) button.addEventListener("click", () => {
+  if (state.statsRange === button.dataset.statsRange) return;
+  state.statsRange = button.dataset.statsRange;
+  loadStatistics();
+});
+$("#stats-all-rewrites").addEventListener("click", () => {
+  const form = $("#ref-filter");
+  for (const field of form.elements) if (field.name && field.tagName !== "BUTTON") field.value = field.name === "sort" ? "newest" : field.name === "kind" ? "force_push" : "";
+  state.refFilters = { sort: "newest", kind: "force_push" }; state.refOffset = 0;
+  location.hash = "refs";
+});
+Object.assign(state, { workersRequest: 0 });
+const jobKinds = { feed: "Event feed", authenticated_feed: "Private event feed", discovery: "Repository discovery", repository: "Repository check" };
+const jobFailures = {
+  mirror_unavailable: "Mirror not downloaded yet", git_read_failed: "Git history could not be read", unsupported_or_oversized: "Unsupported or oversized commit",
+  invalid_repository: "Invalid repository name", cancelled: "Stopped before finishing", betterleaks_unavailable: "Scanner not installed",
+  betterleaks_incompatible: "Scanner version not supported", betterleaks_invalid_report: "Scanner report unreadable", betterleaks_scan_failed: "Scanner failed",
+};
+function elapsed(from, to = Date.now()) {
+  const start = new Date(from).getTime();
+  return Number.isNaN(start) ? "—" : duration(Math.max(0, (to - start) / 1000));
+}
+function progressBar(done, total, label) {
+  const wrap = node("div", "progress"), track = node("div", "bar-track"), fill = node("div", "bar-fill");
+  const share = total > 0 ? Math.min(100, 100 * done / total) : 0;
+  fill.style.width = share + "%"; track.append(fill);
+  track.setAttribute("role", "progressbar"); track.setAttribute("aria-label", label);
+  track.setAttribute("aria-valuemin", "0"); track.setAttribute("aria-valuemax", "100"); track.setAttribute("aria-valuenow", String(Math.round(share)));
+  const head = node("div", "bar-head");
+  head.append(node("span", "bar-label", label), node("span", "bar-value", total > 0 ? Math.floor(share) + "% · " + number(done) + " of " + number(total) : "Nothing queued"));
+  wrap.append(head, track);
+  return wrap;
+}
+function jobRow(job, finished) {
+  const row = node("div", "job-row" + (job.failed ? " failed" : ""));
+  const icon = node("div", "activity-icon", job.kind === "repository" ? "⑂" : job.kind === "discovery" ? "⌕" : "◷"); icon.setAttribute("aria-hidden", "true");
+  const body = node("div", "ref-body"), title = node("div", "job-title");
+  title.append(node("strong", "", jobKinds[job.kind] || String(job.kind || "Job")));
+  const target = String(job.target || "");
+  if (job.kind === "repository" && target.includes("/")) {
+    const [owner, name] = target.split("/", 2); title.append(repoLink({ owner, name }));
+  } else title.append(node("span", "job-target", target));
+  body.append(title, node("div", "row-subtitle", [job.reason ? "Why: " + job.reason : "", job.friend ? "Friend target" : "Selected target",
+    finished ? "Started " + compactTime(job.started) : "Started " + elapsed(job.started) + " ago"].filter(Boolean).join(" · ")));
+  const side = finished ? node("span", "kind" + (job.failed ? " delete" : " ok"), (job.failed ? "Failed · " : "OK · ") + duration((job.duration_ms || 0) / 1000))
+    : node("span", "kind running", "Running · " + elapsed(job.started));
+  row.append(icon, body, side);
+  return row;
+}
+function renderQueue(container, queue, unit) {
+  clear(container);
+  const q = queue || {}, total = (q.pending || 0) + (q.running || 0) + (q.failed || 0) + (q.completed || 0);
+  container.append(progressBar(q.completed || 0, total, "Repositories finished"));
+  const counts = node("div", "queue-counts");
+  for (const [label, value] of [["Waiting", q.pending], ["Working", q.running], ["Will retry", q.failed], ["Finished", q.completed]]) {
+    const item = node("div", "queue-count"); item.append(node("strong", "", number(value || 0)), node("span", "", label)); counts.append(item);
+  }
+  container.append(counts, node("p", "panel-description", number(q.commits || 0) + " " + unit.toLowerCase() + "."));
+  const active = asArray(q.active);
+  container.append(node("div", "section-kicker worker-sub", active.length ? "WORKING ON" : "IDLE"));
+  if (!active.length) container.append(node("p", "panel-description", (q.pending || 0) ? "Waiting for the next repository to be claimed." : "No repositories are waiting."));
+  for (const repo of active) {
+    const row = node("div", "worker-active"); row.append(repoLink(repo), node("span", "bar-value", number(repo.commits) + " commits done so far")); container.append(row);
+  }
+  const errors = asArray(q.errors);
+  if (errors.length) {
+    container.append(node("div", "section-kicker worker-sub", "WAITING TO RETRY"));
+    for (const item of errors) {
+      const row = node("div", "worker-active"); row.append(node("span", "bar-label", jobFailures[item.label] || String(item.label || "Unknown").replaceAll("_", " ")), node("span", "bar-value", number(item.count))); container.append(row);
+    }
+  }
+}
+function renderWorkers(result) {
+  const plan = result.schedule, collector = result.collector || {}, now = Date.now();
+  const running = Boolean(collector.running);
+  text("#workers-state", running ? "Running" : collector.state === "stopped" ? "Stopped" : "Not responding");
+  $("#workers-dot").className = "stat-icon " + (running ? "mint" : "amber");
+  text("#workers-uptime", running && plan?.started_at ? "Schedule running for " + elapsed(plan.started_at, now) : collector.last_seen ? "Last seen " + compactTime(collector.last_seen) : "Never seen");
+  const age = plan ? (now - new Date(plan.updated_at).getTime()) / 1000 : Infinity, stale = $("#workers-stale");
+  stale.hidden = Boolean(plan) && age < 30;
+  stale.textContent = !plan ? "The archiver has not published its activity yet. It does so every few seconds after it starts with this version." : "This activity snapshot is from " + compactTime(plan.updated_at) + (running ? "." : "; the archiver is not running.");
+  const hour = asArray(plan?.last_hour), done = hour.reduce((sum, c) => sum + (c.done || 0), 0), failed = hour.reduce((sum, c) => sum + (c.failed || 0), 0);
+  text("#workers-busy", plan ? number(plan.repositories_busy) + " of " + number(plan.workers) : "—");
+  text("#workers-waiting", plan ? number(plan.selected_due) + " selected repositories due · " + number(plan.triggered_waiting) + " triggered by activity" : "—");
+  text("#workers-done", plan ? number(done) : "—");
+  text("#workers-failed", plan ? number(failed) + " failed" : "—");
+  const friends = plan?.friend_targets || 0, fresh = plan?.friend_fresh || 0;
+  text("#workers-rotation", friends ? Math.floor(100 * fresh / friends) + "%" : "—");
+  text("#workers-rotation-detail", friends ? duration(plan.friend_period_seconds) + " rotation for " + number(friends) + " targets" : "No friend-added targets");
+
+  const list = $("#workers-running"), jobs = asArray(plan?.running);
+  clear(list);
+  if (!jobs.length) showState(list, plan ? "Nothing is running right now." : "No activity published yet.");
+  for (const job of jobs) list.append(jobRow(job, false));
+  const next = plan?.next_friend_at ? new Date(plan.next_friend_at).getTime() : NaN;
+  text("#workers-next", !plan ? "Waiting for the archiver." : friends ? "Next friend check " + (next > now ? "in " + elapsed(now, next) : "as soon as a worker is free") + " · one every " + duration(plan.friend_spacing_ms / 1000) + " · average repository check " + duration(plan.average_repo_poll_ms / 1000) + "." : "Average repository check " + duration(plan.average_repo_poll_ms / 1000) + ".");
+
+  const rotation = $("#workers-rotation-panel");
+  clear(rotation);
+  if (!friends) showState(rotation, "No friend-added targets.");
+  else {
+    rotation.append(progressBar(fresh, friends, "Checked this rotation"));
+    const facts = node("div", "queue-counts");
+    for (const [label, value] of [["Rotation", duration(plan.friend_period_seconds)], ["Between checks", duration(plan.friend_spacing_ms / 1000)], ["Still waiting", number(friends - fresh)], ["Selected targets", number(plan.selected_targets)]]) {
+      const item = node("div", "queue-count"); item.append(node("strong", "", value), node("span", "", label)); facts.append(item);
+    }
+    rotation.append(facts);
+  }
+  renderBars($("#workers-hour"), hour, plan ? "No checks finished in the last hour." : "No activity published yet.",
+    c => node("span", "bar-label", (jobKinds[c.kind] || c.kind) + (c.friend ? " · friends" : " · selected")), c => c.done || 0,
+    c => (c.failed ? number(c.failed) + " failed" : "No failures"));
+  renderQueue($("#workers-credentials"), result.credentials, "Commits scanned");
+  renderQueue($("#workers-identities"), result.commit_users, "Commits indexed");
+  if (result.pushes_queued) $("#workers-identities").append(node("p", "panel-description", number(result.pushes_queued) + " archived pushes are waiting for their commits to be linked."));
+
+  const recent = $("#workers-recent"), finished = asArray(plan?.recent);
+  clear(recent);
+  if (!finished.length) showState(recent, plan ? "No checks have finished since the archiver started." : "No activity published yet.");
+  for (const job of finished) recent.append(jobRow(job, true));
+
+  const tasks = $("#workers-panel-tasks"), ref = result.ref_dates || {}, friendsCheck = result.friend_checks || {};
+  clear(tasks);
+  for (const [label, value] of [
+    ["Historical ref dates", ref.running ? "Indexing now" : "Up to date"],
+    ["Commit dates recorded", number(ref.indexed)],
+    ["Refs still undated", number(ref.unresolved)],
+    ["Last friend discovery", friendsCheck.last ? compactTime(friendsCheck.last) : "Never"],
+    ["Friend checks · 24 hours", number(friendsCheck.checked_day)],
+    ["Friend checks · total", number(friendsCheck.checked)],
+  ]) {
+    const fact = node("div", "stat-fact"); fact.append(node("span", "", label), node("strong", "", value)); tasks.append(fact);
+  }
+}
+async function loadWorkers(quiet = false) {
+  const requestID = ++state.workersRequest;
+  if (!quiet && !$("#workers-running").dataset.loaded) showState($("#workers-running"), "Loading workers…");
+  try {
+    const result = await request("/api/workers");
+    if (requestID !== state.workersRequest || state.route !== "workers") return true;
+    $("#workers-status").hidden = true;
+    renderWorkers(result);
+    $("#workers-running").dataset.loaded = "true";
+    return true;
+  } catch (error) {
+    if (requestID !== state.workersRequest) return true;
+    const status = $("#workers-status");
+    status.textContent = "Could not load worker status: " + friendlyError(error); status.hidden = false;
+    return false;
+  }
+}
 function route() {
   const previousRoute = state.route;
   const [candidate, params] = (location.hash.slice(1) || "overview").split("?", 2);
@@ -1196,6 +1505,8 @@ function route() {
   }
   text("#breadcrumb", titles[state.route]);
   if (state.route === "overview") loadOverview();
+  if (state.route === "statistics") loadStatistics();
+  if (state.route === "workers") loadWorkers();
   if (state.route === "activity") { loadFilterOptions(); loadEvents(); }
   if (state.route === "refs") loadRefs();
   if (state.route === "credentials") loadCredentials();
@@ -1491,6 +1802,8 @@ async function liveRefresh() {
       if (state.route === "repository" && state.historyOffset === 0) ok = (await loadHistory(true)) && ok;
       if (state.route === "repository" && state.repoChangeOffset === 0) ok = (await loadRepoChanges(true)) && ok;
       if (!browsing) {
+        if (state.route === "statistics") ok = (await loadStatistics(true)) && ok;
+        if (state.route === "workers") ok = (await loadWorkers(true)) && ok;
         if (state.route === "activity") ok = (await loadEvents(true)) && ok;
         if (state.route === "refs") ok = (await loadRefs(true)) && ok;
         if (state.route === "credentials") ok = (await loadCredentials(true)) && ok;

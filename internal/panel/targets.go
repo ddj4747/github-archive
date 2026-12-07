@@ -9,10 +9,10 @@ import (
 )
 
 const targetRepositories = `
-WITH explicit AS (
+WITH explicit AS MATERIALIZED (
 	SELECT json_extract(value,'$.owner') AS owner,json_extract(value,'$.name') AS name,CAST(key AS INTEGER) AS position
 	FROM json_each(?1)
-), people AS (
+), people AS MATERIALIZED (
 	SELECT json_extract(value,'$.login') AS login,json_extract(value,'$.discover_repositories') AS discover,
 	       json_extract(value,'$.exclude_repositories') AS exclusions
 	FROM json_each(?2)

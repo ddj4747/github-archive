@@ -37,6 +37,7 @@ type Server struct {
 	stopRefIndex     context.CancelFunc
 	refIndexDone     chan struct{}
 	friendsDone      chan struct{}
+	statCache        statisticsCache
 }
 
 type repository struct {
@@ -156,6 +157,8 @@ func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) 
 	mux.HandleFunc("/api/credentials/source", p.credentialSourceLine)
 	mux.HandleFunc("/api/repository/snapshot", p.repositorySnapshot)
 	mux.HandleFunc("/api/stats", p.stats)
+	mux.HandleFunc("/api/statistics", p.statistics)
+	mux.HandleFunc("/api/workers", p.workers)
 	mux.HandleFunc("/api/export/events", p.exportEvents)
 	mux.HandleFunc("/api/export/refs", p.exportRefs)
 	mux.HandleFunc("/api/repository/bundle", p.bundle)

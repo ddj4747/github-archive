@@ -37,25 +37,21 @@ type CommitUserPage struct {
 // Exact email bytes define an identity: local-parts are not case folded.
 // Empty emails group by exact name, never with a known-email identity.
 // A pusher's email list describes pushed commits, not account ownership.
-const commitUserRecords = `WITH evidence AS (
-	SELECT owner,name,sha,role,person,email,at,source FROM commit_user_evidence
-), records AS (
-	SELECT CASE WHEN email<>'' THEN 'identity:email:'||hex(email) ELSE 'identity:name:'||hex(person) END AS id,
-		'identity' AS kind,'' AS login,owner,name,sha,role,person,email,at,source
-	FROM evidence WHERE email<>'' OR person<>''
-	UNION ALL
-	SELECT 'pusher:'||lower(p.login),'pusher',lower(p.login),p.owner,p.name,p.sha,
-		COALESCE(e.role,''),COALESCE(e.person,''),COALESCE(e.email,''),p.at,
-		CASE WHEN e.source IS NULL THEN 'push' ELSE e.source END
-	FROM commit_user_push_links p LEFT JOIN evidence e ON e.owner=p.owner AND e.name=p.name AND e.sha=p.sha
+// Identity ids are 'identity:email:'||hex(email) or 'identity:name:'||hex(person);
+// hex preserves byte order, so ordering by the raw value orders the ids.
+const pusherRecords = `SELECT 'pusher:'||lower(p.login) AS id,'pusher' AS kind,lower(p.login) AS login,p.owner AS owner,p.name AS name,p.sha AS sha,
+		COALESCE(e.role,'') AS role,COALESCE(e.person,'') AS person,COALESCE(e.email,'') AS email,p.at AS at,
+		CASE WHEN e.source IS NULL THEN 'push' ELSE e.source END AS source
+	FROM commit_user_push_links p LEFT JOIN commit_user_evidence e ON e.owner=p.owner AND e.name=p.name AND e.sha=p.sha
 	WHERE p.login<>''
 	UNION ALL
 	SELECT 'pusher:'||lower(login),'pusher',lower(login),owner,name,'','','','',at,'push'
-	FROM commit_user_pushes WHERE login<>''
-) `
+	FROM commit_user_pushes WHERE login<>''`
 
 const userCommitCount = `count(DISTINCT CASE WHEN sha<>'' THEN lower(owner)||char(0)||lower(name)||char(0)||sha END)`
 const userDates = `COALESCE(min(CASE WHEN at<>'' THEN strftime('%Y-%m-%dT%H:%M:%fZ',at) END),''),COALESCE(max(CASE WHEN at<>'' THEN strftime('%Y-%m-%dT%H:%M:%fZ',at) END),'')`
+
+func placeholders(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
 
 func (s *Store) ListCommitUsers(ctx context.Context, search, kind string, limit, offset int) (CommitUserPage, error) {
 	return QueryCommitUsers(ctx, s.db, search, kind, limit, offset)
@@ -108,23 +104,43 @@ func QueryCommitUsers(ctx context.Context, db *sql.DB, search, kind string, limi
 	// Apply the same SQLite folding to both sides. Go's Unicode lowercasing
 	// paired with SQLite's ASCII lower() would break even exact searches for
 	// names containing uppercase non-ASCII letters.
-	matches := `SELECT DISTINCT id FROM records WHERE (?='' OR kind=?) AND (?='' OR instr(lower(login||' '||person||' '||email||' '||owner||'/'||name),lower(?))>0)`
-	args := []any{kind, kind, search, search}
-	if err = tx.QueryRowContext(ctx, commitUserRecords+`SELECT count(*) FROM (`+matches+`)`, args...).Scan(&p.Total); err != nil {
-		return p, err
+	var arms []string
+	var args []any
+	matching := func(login string) string {
+		if search == "" {
+			return ""
+		}
+		args = append(args, search)
+		return ` AND instr(lower(` + login + `' '||person||' '||email||' '||owner||'/'||name),lower(?))>0`
 	}
-	rows, err = tx.QueryContext(ctx, commitUserRecords+`SELECT id FROM (`+matches+`) ORDER BY CASE WHEN id LIKE 'pusher:%' THEN 0 ELSE 1 END,id LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if kind == "" || kind == "pusher" {
+		arms = append(arms, `SELECT DISTINCT id,0,login FROM (`+pusherRecords+`) WHERE 1`+matching("login||"))
+	}
+	if kind == "" || kind == "identity" {
+		arms = append(arms,
+			`SELECT 'identity:email:'||hex(email),1,email FROM (SELECT DISTINCT email FROM commit_user_evidence WHERE email<>''`+matching("")+`)`,
+			`SELECT 'identity:name:'||hex(person),2,person FROM (SELECT DISTINCT person FROM commit_user_evidence WHERE email='' AND person<>''`+matching("")+`)`)
+	}
+	if len(arms) == 0 {
+		return p, tx.Commit()
+	}
+	matched := `WITH matched(id,grp,value) AS (` + strings.Join(arms, " UNION ALL ") + `) `
+	rows, err = tx.QueryContext(ctx, matched+`SELECT id,grp,value,count(*) OVER () FROM matched ORDER BY grp,value COLLATE BINARY LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return p, err
 	}
-	var ids []string
+	type chosen struct {
+		id, value string
+		group     int
+	}
+	var ids []chosen
 	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
+		var c chosen
+		if err = rows.Scan(&c.id, &c.group, &c.value, &p.Total); err != nil {
 			rows.Close()
 			return p, err
 		}
-		ids = append(ids, id)
+		ids = append(ids, c)
 	}
 	err = rows.Err()
 	rows.Close()
@@ -132,23 +148,46 @@ func QueryCommitUsers(ctx context.Context, db *sql.DB, search, kind string, limi
 		return p, err
 	}
 	if len(ids) == 0 {
+		if err = tx.QueryRowContext(ctx, matched+`SELECT count(*) FROM matched`, args...).Scan(&p.Total); err != nil {
+			return p, err
+		}
 		return p, tx.Commit()
 	}
 	positions := make(map[string]int, len(ids))
 	emails := make(map[string]map[string]int, len(ids))
-	chosenArgs := make([]any, len(ids))
-	for i, id := range ids {
-		positions[id], chosenArgs[i] = i, id
-		emails[id] = map[string]int{}
-		p.Items = append(p.Items, CommitUser{ID: id, Names: []string{}, Emails: []CommitUserEmail{}, Repositories: []string{}, Sources: []string{}})
+	var byEmail, byName, byLogin []any
+	for i, c := range ids {
+		positions[c.id] = i
+		emails[c.id] = map[string]int{}
+		p.Items = append(p.Items, CommitUser{ID: c.id, Names: []string{}, Emails: []CommitUserEmail{}, Repositories: []string{}, Sources: []string{}})
+		switch c.group {
+		case 0:
+			byLogin = append(byLogin, c.value)
+		case 1:
+			byEmail = append(byEmail, c.value)
+		default:
+			byName = append(byName, c.value)
+		}
 	}
-	// Aggregate all chosen users in one SQL pass instead of rescanning history
-	// for every email. Only distinct display values reach Go, never commit lists.
-	// SQLite can spill its materialized working set to disk. Arrays intentionally
-	// retain every alias/email/repository for a chosen user, as the API promises.
-	detail := commitUserRecords + `, selected AS MATERIALIZED (
-		SELECT * FROM records WHERE id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + `)
-	)
+	// Read only the chosen users' rows through the identity index. Arrays
+	// intentionally retain every alias/email/repository for a chosen user.
+	var parts []string
+	var chosenArgs []any
+	if len(byEmail) > 0 {
+		parts = append(parts, `SELECT 'identity:email:'||hex(email) AS id,'identity' AS kind,'' AS login,owner,name,sha,role,person,email,at,source
+			FROM commit_user_evidence WHERE email IN (`+placeholders(len(byEmail))+`)`)
+		chosenArgs = append(chosenArgs, byEmail...)
+	}
+	if len(byName) > 0 {
+		parts = append(parts, `SELECT 'identity:name:'||hex(person) AS id,'identity' AS kind,'' AS login,owner,name,sha,role,person,email,at,source
+			FROM commit_user_evidence WHERE email='' AND person IN (`+placeholders(len(byName))+`)`)
+		chosenArgs = append(chosenArgs, byName...)
+	}
+	if len(byLogin) > 0 {
+		parts = append(parts, `SELECT * FROM (`+pusherRecords+`) WHERE login IN (`+placeholders(len(byLogin))+`)`)
+		chosenArgs = append(chosenArgs, byLogin...)
+	}
+	detail := `WITH selected AS MATERIALIZED (` + strings.Join(parts, " UNION ALL ") + `)
 	SELECT id,'user' AS tag,min(kind) AS value,min(login) AS extra,` + userCommitCount + ` AS n,` + userDates + ` FROM selected GROUP BY id
 	UNION ALL SELECT id,'name',person,'',0,'','' FROM selected WHERE person<>'' GROUP BY id,person
 	UNION ALL SELECT id,'repo',lower(owner)||'/'||lower(name),'',0,'','' FROM selected GROUP BY id,lower(owner),lower(name)

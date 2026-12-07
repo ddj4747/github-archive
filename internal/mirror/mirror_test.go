@@ -70,6 +70,12 @@ func TestFetchDiffAndRetention(t *testing.T) {
 	if err != nil || len(changes) != 1 || changes[0].Kind != "create" || changes[0].OldSHA != "" || changes[0].NewSHA != old {
 		t.Fatalf("create: %+v %v", changes, err)
 	}
+	if same, err := unchangedRemote(ctx, mirror, remote, "secret", snapshot); err != nil || !same {
+		t.Fatalf("matching remote reported as changed: %v", err)
+	}
+	if same, _ := unchangedRemote(ctx, mirror, remote, "secret", nil); same {
+		t.Fatal("missing snapshot skipped the first fetch")
+	}
 	if err := WriteSnapshot(filepath.Dir(mirror), snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +88,9 @@ func TestFetchDiffAndRetention(t *testing.T) {
 	gitTest(t, work, "commit", "--allow-empty", "-m", "replacement")
 	next := gitTest(t, work, "rev-parse", "HEAD")
 	gitTest(t, work, "push", "--force", remote, "HEAD:refs/heads/archive-test")
+	if same, _ := unchangedRemote(ctx, mirror, remote, "secret", snapshot); same {
+		t.Fatal("force-pushed remote skipped its fetch")
+	}
 	if err := fetchRemote(ctx, mirror, remote, "secret"); err != nil {
 		t.Fatal(err)
 	}

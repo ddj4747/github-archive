@@ -67,3 +67,30 @@
   .commit-user { padding: 16px; }
   .commit-user summary .kind { display: table; margin: 8px 0; }
 }
+
+.range-switch{display:flex;gap:6px;flex-wrap:wrap}.range-switch .button[aria-pressed="true"]{color:#14111f;background:var(--accent);border-color:var(--accent)}
+.stats-panel{margin-top:16px}.stats-chart{padding:18px 22px 14px}.timeline-chart{display:block;width:100%;height:auto}
+.chart-grid{stroke:var(--line);stroke-width:1}.chart-axis{fill:var(--soft);font-size:11px}.chart-hit{fill:transparent;pointer-events:all}.chart-bucket:hover .chart-hit{fill:rgba(255,255,255,.04)}
+.series-commits{fill:var(--green);background:var(--green)}.series-events{fill:var(--accent);background:var(--accent)}.series-refs{fill:#8db8fc;background:#8db8fc}.series-force{fill:var(--red);background:var(--red)}
+.chart-legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:10px;font-size:12px;color:var(--muted)}.legend-item{display:inline-flex;align-items:center;gap:7px}.legend-swatch{width:10px;height:10px;border-radius:3px}.legend-swatch.series-force{border-radius:50%}
+.stats-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;margin-top:16px}
+.bar-list{padding:8px 22px 16px}.bar-row{padding:10px 0;border-bottom:1px solid rgba(38,45,57,.6)}.bar-row:last-child{border-bottom:0}
+.bar-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:13px}.bar-label{color:var(--text);overflow-wrap:anywhere}.bar-value{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar-track{height:6px;margin-top:7px;border-radius:3px;background:#1b202b;overflow:hidden}.bar-fill{height:100%;border-radius:3px;background:linear-gradient(90deg,#8d76f0,var(--accent))}
+.heatmap-wrap{padding:18px 22px 20px;overflow-x:auto}.heatmap{display:grid;grid-template-columns:44px repeat(24,minmax(14px,1fr));gap:3px;min-width:480px}
+.heat-label{font-size:11px;color:var(--soft);line-height:16px}.heat-hour{text-align:left}.heat-cell{height:18px;border-radius:3px;background:#1b202b}
+.heat-cell.level-1{background:#2b3f3a}.heat-cell.level-2{background:#3d6b5a}.heat-cell.level-3{background:#59a283}.heat-cell.level-4{background:var(--green)}
+.stat-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}.stat-facts>.panel-description{grid-column:1/-1;margin:0;padding:14px 22px}
+.stat-fact{display:flex;flex-direction:column;gap:6px;padding:16px 22px;box-shadow:inset -1px -1px 0 var(--line)}.stat-fact span{font-size:12px;color:var(--soft)}.stat-fact strong{font-size:16px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+@media(max-width:1050px){.stats-columns{grid-template-columns:1fr}}
+@media(max-width:650px){.stats-chart,.bar-list,.heatmap-wrap{padding-left:16px;padding-right:16px}.stat-fact{padding:14px 16px}}
+.worker-stale{margin:0 0 16px;padding:12px 16px;border:1px solid #4a3d22;border-radius:8px;background:#2a2418;color:#f0d08c;font-size:13px}
+.job-row{border-bottom:1px solid #222934;padding:14px 22px;display:flex;align-items:center;gap:13px;min-width:0}.job-row:last-child{border-bottom:0}
+.job-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;font-size:14px}.job-title strong{font-weight:600}.job-target{color:var(--muted);overflow-wrap:anywhere}
+.kind.ok{color:#9fe3c4;background:#1f3229}.kind.running{color:#a9c8fb;background:#1f2a3d}.job-row .kind{flex:none;white-space:nowrap}
+.stat-top>span:first-child{min-width:0;flex:1;padding-right:8px;line-height:1.35}
+.worker-body{padding:16px 22px 18px}.progress{margin-bottom:14px}.progress .bar-track{height:8px}
+.queue-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:6px}
+.queue-count{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#161b24}.queue-count strong{font-size:16px;font-variant-numeric:tabular-nums}.queue-count span{font-size:11px;line-height:1.35;color:var(--soft)}
+.worker-sub{margin:16px 0 6px}.worker-active{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:7px 0;border-bottom:1px solid rgba(38,45,57,.6);font-size:13px}.worker-active:last-child{border-bottom:0}
+@media(max-width:650px){.job-row{padding:14px 16px;flex-wrap:wrap}.worker-body{padding:14px 16px}}

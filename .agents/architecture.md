@@ -6,11 +6,20 @@
    token from its named environment variable, opens SQLite, and starts
    `internal/poll.Run`. It notices valid config edits and reloads the schedule.
    It records a worker heartbeat and handles interrupt and SIGTERM.
-2. `internal/poll/loop.go` schedules configured repositories, user feeds, and
-   discovered repositories serially. The default interval is one minute
-   (`model.DefaultPollInterval`); explicit overrides and GitHub's poll interval
-   and backoff can change effective timing. Discovery persists its scan cursor
-   and queue. The worker can miss a ref that moves and returns between polls.
+2. `internal/poll/loop.go` schedules targets in tiers. Selected (not
+   `auto_added`) users and explicit repositories poll at their interval
+   (default `model.DefaultPollInterval`), and ref-moving events in their
+   feeds queue the named tracked repository. Auto-added users, their discovery,
+   and their repositories share one evenly paced rotation whose period follows
+   the target count and measured repository poll time (`friendPeriod`, at
+   least one hour, no upper cap). Every few seconds the scheduler publishes
+   its plan, the jobs running now, and the last hour of finished checks to
+   `poll_cursors` under `store.ScheduleFeed`.
+   Feeds and discovery pages run serially on the scheduler; up to
+   `repoWorkers` repository polls run concurrently, never two for the same
+   repository. GitHub's poll interval and backoff can change effective timing.
+   Discovery persists its scan cursor, queue, and poll times. The worker can
+   miss a ref that moves and returns between polls.
 3. Repository polls read the Events API and fetch Git refs. Git and event
    success can be saved independently if the other side fails. Only
    committed event inserts can advance the event cursor. Save the ref
@@ -26,7 +35,7 @@
 | --- | --- | --- |
 | Target model and config | `internal/model/{target,history}.go`, `internal/config/config.go`, `config.example.yaml` | Strict YAML keys, validated path segments, case-insensitive deduplication, explicit intervals, absolute resolved data root. `Load` requires the configured environment variable; `LoadForEditing` lets the panel validate settings without reading the secret. |
 | GitHub requests | `internal/github/client.go`, `event_fetch.go`, `event.go`, `{repo,user,authenticated_user,discovery,search}.go` | HTTP and JSON parsing stay in this package. Pin the API origin, cap response bodies at 2 MiB and event pages at 10, stop at the saved cursor, and avoid logging secrets. An ETag is safe to reuse only for its persisted cursor. Honor GitHub polling and rate-limit headers without blocking unrelated targets. |
-| Collector | `internal/poll/{loop,schedule,repo,user,authenticated_user,discovery}.go` | Cancellation, error and panic isolation, serial polling, bounded waits, transactional cursor advancement, and per-target logs. |
+| Collector | `internal/poll/{loop,schedule,repo,user,authenticated_user,discovery}.go` | Cancellation, error and panic isolation, serial feeds with a small bounded repository worker pool, selected-before-friend tiers, bounded waits, transactional cursor advancement, and per-target logs. |
 | Credential scanner | `internal/secretscan/`, `internal/store/{credentials,credential_storage,credential_rescan}.go` | Two collector-owned workers use Betterleaks 1.10.1 built-in rules over retained commit changes, not repeated whole-tree custom regex scans. Docker pins the image digest; host uses the same verified version via PATH or BETTERLEAKS_BIN. Explicitly disable validation and unsafe config loading. Never silently fall back. Isolate Git configuration and ignore archived scan exclusions. Bound and reap children/reports, keep raw values out of logs. Queue/findings/markers live in `credentials.sqlite`; main retains repository outbox and durable rescan intent. |
 | Credential precision | `internal/credentialrules/`, `internal/store/credential_reviews.go` | Legacy rules only reclassify legacy findings. Betterleaks and historical Gitleaks rule decisions bypass them. Preserve raw findings, including superseded scan epochs; hide old epochs by default and expose them with fixed `superseded_scan` reasons. A full rescan or engine-policy change fences all pre-request workers. Review annotations/watermarks are derived and resumable; never log input values. |
 | Commit identities | `internal/commitindex/`, `internal/store/commit_users*.go`, `internal/panel/commit_users.go` | Independent collector-owned background queue/backfill indexes retained commit author/committer fields and archived push attribution in `archive.sqlite`. Keep Git identity claims separate from GitHub event pushers. No inference of email ownership, no remote enrichment, no dependency on credential scan markers. Preserve aliases, emails, repository provenance, roles, dates, and idempotent retry behavior. |
@@ -75,6 +84,14 @@ Paths below are relative to the resolved data root.
 
 - `/api/config`, `/api/targets`, `/api/stats`, and `/api/log` support
   management, filtering target lists, and worker diagnostics.
+- `/api/statistics` (`internal/panel/statistics.go`) drives the Statistics
+  tab: bucketed commits, events, and observed ref changes for 24h, 7d, or
+  30d, top lists, a local-time commit heatmap, recent rewrites, and polling
+  health. Responses are cached for 15 seconds. Ref counts exclude the
+  creations recorded during a repository's first mirror.
+- `/api/workers` (`internal/panel/workers.go`) drives the Workers tab from
+  the published schedule plus the credential and commit-user queues. It is
+  read-only and cached for a few seconds. The panel never starts those scans.
 - `/api/events`, `/api/filter-options`, `/api/refs`, and
   `/api/recent-ref-changes` drive Activity and Ref History. Exports use
   `/api/export/events` and `/api/export/refs`. Dates entered in the browser

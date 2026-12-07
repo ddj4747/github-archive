@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -115,6 +116,57 @@ func (s *Store) MarkHeartbeat(at time.Time) error {
 	})
 }
 
+// ScheduleFeed holds the collector's current polling plan for the panel.
+const ScheduleFeed = "service:schedule"
+
+type Schedule struct {
+	UpdatedAt         time.Time `json:"updated_at"`
+	Workers           int       `json:"workers"`
+	SelectedTargets   int       `json:"selected_targets"`
+	FriendTargets     int       `json:"friend_targets"`
+	FriendPeriodSec   int64     `json:"friend_period_seconds"`
+	FriendSpacingMs   int64     `json:"friend_spacing_ms"`
+	AverageRepoPollMs int64     `json:"average_repo_poll_ms"`
+	RepositoriesBusy  int       `json:"repositories_busy"`
+	TriggeredWaiting  int       `json:"triggered_waiting"`
+	StartedAt         time.Time `json:"started_at"`
+	// SelectedDue counts selected repositories that are due and waiting for a
+	// worker; FriendFresh counts friend targets polled within the current rotation.
+	SelectedDue  int             `json:"selected_due"`
+	FriendFresh  int             `json:"friend_fresh"`
+	NextFriendAt *time.Time      `json:"next_friend_at,omitempty"`
+	Running      []ScheduleJob   `json:"running"`
+	Recent       []ScheduleJob   `json:"recent"`
+	LastHour     []ScheduleCount `json:"last_hour"`
+}
+
+// ScheduleJob describes one collector poll. Kind is feed, authenticated_feed,
+// discovery, or repository; Target is a login or owner/name.
+type ScheduleJob struct {
+	Kind       string    `json:"kind"`
+	Target     string    `json:"target"`
+	Reason     string    `json:"reason"`
+	Friend     bool      `json:"friend,omitempty"`
+	Started    time.Time `json:"started"`
+	DurationMs int64     `json:"duration_ms,omitempty"`
+	Failed     bool      `json:"failed,omitempty"`
+}
+
+type ScheduleCount struct {
+	Kind   string `json:"kind"`
+	Friend bool   `json:"friend,omitempty"`
+	Done   int    `json:"done"`
+	Failed int    `json:"failed"`
+}
+
+func (s *Store) SetSchedule(v Schedule) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return s.SetCursor(ScheduleFeed, string(b))
+}
+
 // StopHeartbeat retains the last-seen time while marking a clean shutdown.
 func (s *Store) StopHeartbeat() error { return s.SetCursor(WorkerStateFeed, "stopped") }
 
@@ -171,6 +223,68 @@ func (s *Store) NextDiscovered(sourceLogin string) (model.Repository, time.Time,
 		return model.Repository{}, time.Time{}, false, fmt.Errorf("invalid discovered repository poll time: %w", err)
 	}
 	return repo, at.UTC(), true, nil
+}
+
+// DiscoveredRepository is a queued repository with its source and last poll.
+type DiscoveredRepository struct {
+	Repo       model.Repository
+	Source     string
+	LastPolled time.Time
+}
+
+// ListDiscovered returns every queued repository. A zero LastPolled time means
+// the repository has never been polled.
+func (s *Store) ListDiscovered() ([]DiscoveredRepository, error) {
+	rows, err := s.db.Query(`SELECT owner,name,source_login,last_polled FROM discovered_repositories`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DiscoveredRepository
+	for rows.Next() {
+		var d DiscoveredRepository
+		var last string
+		if err := rows.Scan(&d.Repo.Owner, &d.Repo.Name, &d.Source, &last); err != nil {
+			return nil, err
+		}
+		if last != "" {
+			at, err := time.Parse(time.RFC3339Nano, last)
+			if err != nil {
+				return nil, fmt.Errorf("invalid discovered repository poll time: %w", err)
+			}
+			d.LastPolled = at.UTC()
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// LastEventRowID marks the current end of the activity table.
+func (s *Store) LastEventRowID() (int64, error) {
+	var id int64
+	err := s.db.QueryRow(`SELECT COALESCE(max(rowid),0) FROM activity_events`).Scan(&id)
+	return id, err
+}
+
+// RefEventReposSince lists repositories named by ref-moving events that were
+// inserted into a scope after the given row.
+func (s *Store) RefEventReposSince(scope string, after int64) ([]model.Repository, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT repo_owner,repo_name FROM activity_events
+		WHERE rowid>? AND scope=? AND event_type IN ('PushEvent','CreateEvent','DeleteEvent')
+		AND repo_owner<>'' AND repo_name<>''`, after, scope)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Repository
+	for rows.Next() {
+		var r model.Repository
+		if err := rows.Scan(&r.Owner, &r.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // MarkDiscoveredPolled records a UTC timestamp for a case-insensitive key.

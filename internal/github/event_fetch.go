@@ -9,7 +9,9 @@ import (
 	"time"
 )
 
-const maxEventValidators = 512
+// Every polled feed needs its own validator; once one is evicted, the next
+// poll of that feed costs a full rate-limited request instead of a free 304.
+const maxEventValidators = 16384
 
 type eventCacheEntry struct {
 	etag, cursor string
