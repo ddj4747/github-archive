@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 )
 
@@ -26,12 +27,18 @@ type CommitUser struct {
 	FirstSeen    string            `json:"first_seen"`
 	LastSeen     string            `json:"last_seen"`
 	Sources      []string          `json:"sources"`
+	// Matched lists the aliases and emails that satisfied a search.
+	Matched []string `json:"matched,omitempty"`
 }
 type CommitUserPage struct {
 	Items          []CommitUser          `json:"items"`
 	Total          int                   `json:"total"`
 	IndexedCommits int                   `json:"indexed_commits"`
 	Queue          CredentialQueueCounts `json:"queue"`
+	// A panel builds its search index in the background after it starts.
+	SearchBuilding bool               `json:"search_building,omitempty"`
+	SearchProgress float64            `json:"search_progress,omitempty"`
+	Domains        []CommitUserDomain `json:"domains,omitempty"`
 }
 
 // Exact email bytes define an identity: local-parts are not case folded.
@@ -51,18 +58,43 @@ const pusherRecords = `SELECT 'pusher:'||lower(p.login) AS id,'pusher' AS kind,l
 const userCommitCount = `count(DISTINCT CASE WHEN sha<>'' THEN lower(owner)||char(0)||lower(name)||char(0)||sha END)`
 const userDates = `COALESCE(min(CASE WHEN at<>'' THEN strftime('%Y-%m-%dT%H:%M:%fZ',at) END),''),COALESCE(max(CASE WHEN at<>'' THEN strftime('%Y-%m-%dT%H:%M:%fZ',at) END),'')`
 
+func (c chosenUser) id() string {
+	switch c.group {
+	case 0:
+		return "pusher:" + c.value
+	case 1:
+		return fmt.Sprintf("identity:email:%X", c.value)
+	default:
+		return fmt.Sprintf("identity:name:%X", c.value)
+	}
+}
+
 func placeholders(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
 
 func (s *Store) ListCommitUsers(ctx context.Context, search, kind string, limit, offset int) (CommitUserPage, error) {
 	return QueryCommitUsers(ctx, s.db, search, kind, limit, offset)
 }
 
+// QueryCommitUsers searches through a temporary index. Long-lived callers keep
+// a CommitUserIndex and call its Query method instead.
 func QueryCommitUsers(ctx context.Context, db *sql.DB, search, kind string, limit, offset int) (CommitUserPage, error) {
+	x := NewCommitUserIndex()
+	if search != "" {
+		if err := x.Refresh(ctx, db); err != nil {
+			return CommitUserPage{Items: []CommitUser{}}, err
+		}
+	}
+	return x.Query(ctx, db, CommitUserQuery{Search: search, Kind: kind, Limit: limit, Offset: offset})
+}
+
+// Query returns one page. A search covers rows seen by the last Refresh; the
+// unfiltered list always reads the current directory.
+func (x *CommitUserIndex) Query(ctx context.Context, db *sql.DB, q CommitUserQuery) (CommitUserPage, error) {
 	p := CommitUserPage{Items: []CommitUser{}}
-	limit = min(max(limit, 1), 200)
-	offset = max(offset, 0)
-	if kind == "all" {
-		kind = ""
+	q.Limit = min(max(q.Limit, 1), 200)
+	q.Offset = max(q.Offset, 0)
+	if q.Kind == "all" {
+		q.Kind = ""
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -101,34 +133,13 @@ func QueryCommitUsers(ctx context.Context, db *sql.DB, search, kind string, limi
 	}
 	// Match a complete user before paging; the detail queries below deliberately
 	// do not reuse the search restriction, so aliases/emails are not lost.
-	// Apply the same SQLite folding to both sides. Go's Unicode lowercasing
-	// paired with SQLite's ASCII lower() would break even exact searches for
-	// names containing uppercase non-ASCII letters.
-	var arms []string
-	var args []any
-	matching := func(login string) string {
-		if search == "" {
-			return ""
-		}
-		args = append(args, search)
-		return ` AND instr(lower(` + login + `' '||person||' '||email||' '||owner||'/'||name),lower(?))>0`
-	}
-	if kind == "" || kind == "pusher" {
-		arms = append(arms, `SELECT DISTINCT id,0,login FROM (`+pusherRecords+`) WHERE 1`+matching("login||"))
-	}
-	if kind == "" || kind == "identity" {
-		arms = append(arms,
-			`SELECT 'identity:email:'||hex(email),1,email FROM (SELECT DISTINCT email FROM commit_user_evidence WHERE email<>''`+matching("")+`)`,
-			`SELECT 'identity:name:'||hex(person),2,person FROM (SELECT DISTINCT person FROM commit_user_evidence WHERE email='' AND person<>''`+matching("")+`)`)
-	}
-	if len(arms) == 0 {
-		return p, tx.Commit()
-	}
-	matched := `WITH matched(id,grp,value) AS (` + strings.Join(arms, " UNION ALL ") + `) `
-	pageQuery := matched + `SELECT id,grp,value,count(*) OVER () FROM matched ORDER BY grp,value COLLATE BINARY LIMIT ? OFFSET ?`
-	if search == "" {
+	var ids []chosenUser
+	terms := parseSearch(q.Search)
+	if len(terms) > 0 {
+		ids, p.Total = x.find(terms, q)
+	} else {
 		directory := " FROM commit_user_directory"
-		switch kind {
+		switch q.Kind {
 		case "pusher":
 			directory += " WHERE grp=0"
 		case "identity":
@@ -137,47 +148,35 @@ func QueryCommitUsers(ctx context.Context, db *sql.DB, search, kind string, limi
 		if err = tx.QueryRowContext(ctx, "SELECT count(*)"+directory).Scan(&p.Total); err != nil {
 			return p, err
 		}
-		pageQuery = `SELECT CASE grp WHEN 0 THEN 'pusher:'||value WHEN 1 THEN 'identity:email:'||hex(value)
-		ELSE 'identity:name:'||hex(value) END,grp,value,?` + directory + ` ORDER BY grp,value LIMIT ? OFFSET ?`
-		args = []any{p.Total}
-	}
-	rows, err = tx.QueryContext(ctx, pageQuery, append(args, limit, offset)...)
-	if err != nil {
-		return p, err
-	}
-	type chosen struct {
-		id, value string
-		group     int
-	}
-	var ids []chosen
-	for rows.Next() {
-		var c chosen
-		if err = rows.Scan(&c.id, &c.group, &c.value, &p.Total); err != nil {
-			rows.Close()
+		rows, err = tx.QueryContext(ctx, `SELECT grp,value`+directory+` ORDER BY grp,value LIMIT ? OFFSET ?`, q.Limit, q.Offset)
+		if err != nil {
 			return p, err
 		}
-		ids = append(ids, c)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return p, err
-	}
-	if len(ids) == 0 {
-		if search != "" && offset > 0 {
-			if err = tx.QueryRowContext(ctx, matched+`SELECT count(*) FROM matched`, args...).Scan(&p.Total); err != nil {
+		for rows.Next() {
+			var c chosenUser
+			if err = rows.Scan(&c.group, &c.value); err != nil {
+				rows.Close()
 				return p, err
 			}
+			ids = append(ids, c)
 		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return p, err
+		}
+	}
+	if len(ids) == 0 {
 		return p, tx.Commit()
 	}
 	positions := make(map[string]int, len(ids))
 	emails := make(map[string]map[string]int, len(ids))
 	var byEmail, byName, byLogin []any
 	for i, c := range ids {
-		positions[c.id] = i
-		emails[c.id] = map[string]int{}
-		p.Items = append(p.Items, CommitUser{ID: c.id, Names: []string{}, Emails: []CommitUserEmail{}, Repositories: []string{}, Sources: []string{}})
+		id := c.id()
+		positions[id] = i
+		emails[id] = map[string]int{}
+		p.Items = append(p.Items, CommitUser{ID: id, Names: []string{}, Emails: []CommitUserEmail{}, Repositories: []string{}, Sources: []string{}})
 		switch c.group {
 		case 0:
 			byLogin = append(byLogin, c.value)
@@ -258,6 +257,7 @@ func QueryCommitUsers(ctx context.Context, db *sql.DB, search, kind string, limi
 		} else if len(u.Names) > 0 {
 			u.Name = u.Names[0]
 		}
+		explain(u, terms, q.Field)
 	}
 	return p, tx.Commit()
 }

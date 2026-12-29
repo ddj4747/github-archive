@@ -130,6 +130,31 @@ exports and long reporting windows still scale with the data examined.
 Performance varies by archive and machine. These figures cannot establish
 a universal speedup or an optimum.
 
+## Search and statistics indexes
+
+The tables above predate wildcard search and selectable periods. Those features
+use two indexes held in the panel's memory. These are handler times on a
+2.2 GB archive built by the same fixture, on the same machine.
+
+| Request | Before | With the index |
+| --- | ---: | ---: |
+| Commit users, search `user42` | 1,168 ms | 11-13 ms |
+| Commit users, search `*@example.test` | 1,119 ms | 55 ms |
+| Statistics, 24 hours | 17 ms | 17 ms |
+| Statistics, 30 days | 265-302 ms | 38 ms |
+| Statistics, 1 year and the year before | not available | 126 ms |
+| Statistics, 1 year, one owner | not available | 15 ms |
+| Activity calendar | not available | 45 ms |
+
+The old search took `*` literally, so that row compares the time, not the result.
+
+Each index is read once after a panel start, when a page first needs it. Search
+took about 1.6 s. Statistics took 24 ms for the default view, 0.6 s for the last
+62 days and 3.4 s for all history. Slower storage, including Docker bind mounts,
+takes longer. With both loaded, the panel process used about 360 MB of memory
+for 800,000 commits, 400,000 events and 400,000 ref changes. It used 19 MB before.
+Neither index changes the database.
+
 ## Reproduce
 
 Run from the repository root with several GiB free in the temporary directory.
@@ -139,12 +164,7 @@ two benchmark test files into a clean copy of `f496ac2` and run the benchmark co
 
 ```sh
 go test -mod=readonly -run 'TestNavigationPageWork|TestNewestEventPageUsesOnlyOrderedIndex|TestTimelinePlans' -v ./internal/panel
-go test -mod=readonly -run '^ -benchtime 5x -benchmem -timeout 30m -v ./internal/panel
-go test -mod=readonly -run '^$' -bench BenchmarkCommitBackfill -benchtime 3x ./internal/commitindex
-```
-
-For noisy timing comparisons, increase the iteration counts. Keep the Go
-toolchain, platform, input distributions and storage devices fixed. -bench BenchmarkLargePanel -benchtime 5x -benchmem -timeout 30m -v ./internal/panel
+go test -mod=readonly -run '^$' -bench BenchmarkLargePanel -benchtime 5x -benchmem -timeout 30m -v ./internal/panel
 go test -mod=readonly -run '^$' -bench BenchmarkCommitBackfill -benchtime 3x ./internal/commitindex
 ```
 

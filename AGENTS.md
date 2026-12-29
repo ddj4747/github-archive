@@ -49,7 +49,7 @@ manages targets and browses, filters, and exports the local archive.
 - Keep the change scoped. Preserve old data and existing API callers. When
   a filter changes, check the browser list, paging, live refresh, and export.
 - Format Go edits with `gofmt`. For verification, use
-  `go test -mod=readonly ./...` and `node --check internal/panel/web/app.js`
+  `go test -mod=readonly ./...` and `node --check` on `app.js` and `statistics.js`
   as applicable. Use local Git fixtures and HTTP test servers.
 - For a running Docker panel, rebuild before checking embedded browser assets.
   Recreate just `panel` for panel-only changes. See the operations guide

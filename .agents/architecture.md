@@ -44,7 +44,7 @@
 | Panel and auth | `internal/panel/panel.go`, `cmd/github-archive-panel/main.go` | Register routes here. Keep local host, peer address, and write origin checks. Docker bridge mode is explicit. The trusted origin is an exact HTTPS origin behind Caddy. Target edits validate and replace the config atomically. |
 | Lists, filters, exports | `internal/panel/{query,filters,targets,activity_dates,recent_refs,ref_tip_dates}.go` | Query the archived data and paginate. Use the same filters and sort for lists and exports. An actual observation, matching push, and tip commit time are distinct timestamp sources. |
 | Historical state and downloads | `internal/panel/{state,history,history_changes,tree,commit_bundle}.go`, full repo bundle in `query.go` | Resolve exact saved commits, validate repository paths and object IDs, and read only retained local Git history. Bound views and stream downloads. |
-| Panel search, logs, UI | `internal/panel/{search,logs}.go`, `internal/panel/web/{index.html,app.js,style.css}` | GitHub user search uses a public client, bounded cache, shared request/rate-limit handling, typing debounce, and GitHub-hosted avatars. Render untrusted data as text. Preserve focus and avoid replacing views with stale responses. |
+| Panel search, logs, UI | `internal/panel/{search,logs}.go`, `internal/panel/web/{index.html,app.js,statistics.js,style.css,icons.svg,fonts/}` | GitHub user search uses a public client, bounded cache, shared request/rate-limit handling, typing debounce, and GitHub-hosted avatars. Render untrusted data as text. Preserve focus and avoid replacing views with stale responses. The CSP allows only embedded assets, so fonts and icons ship with the panel and inline style attributes do not work. Red marks errors and rewritten or deleted history; nothing else uses it. |
 
 ## Archive contract
 
@@ -85,9 +85,15 @@ Both SQLite files and their sidecars live under the resolved database root, whic
 - `/api/config`, `/api/targets`, `/api/stats`, and `/api/log` support
   management, filtering target lists, and worker diagnostics.
 - `/api/statistics` (`internal/panel/statistics.go`) drives the Statistics
-  tab: bucketed commits, events, and observed ref changes for 24h, 7d, or
-  30d, top lists, a local-time commit heatmap, recent rewrites, and polling
-  health. Responses are cached for 15 seconds. Ref counts exclude the
+  tab: bucketed commits, events, and observed ref changes for `24h`, `7d`,
+  `30d`, `90d`, `1y`, or `range=custom` with inclusive `from` and `to` dates,
+  optionally for one `repository` (`owner` or `owner/name`). It also returns
+  the preceding period, top lists, a local-time commit heatmap, rewrites in
+  the period, and polling health. `/api/activity-calendar` returns daily
+  counts for a year. Both read `activityIndex` (`activity_index.go`), one small
+  in-memory record per commit, event, and ref change. It loads newest first
+  after the first request and then reads only rows above its last rowid.
+  Statistics responses are cached for 15 seconds. Ref counts exclude the
   creations recorded during a repository's first mirror.
 - `/api/workers` (`internal/panel/workers.go`) drives the Workers tab from
   the published schedule plus the credential and commit-user queues. It is
@@ -117,6 +123,13 @@ Both SQLite files and their sidecars live under the resolved database root, whic
   reads, flag truncated lines, render source as text, and keep it out of logs.
 - `/api/commit-users` powers the Commit users tab with search, identity-type
   filtering, and pagination before expanding each user's complete email list.
+  Searches use `CommitUserIndex` (`internal/store/commit_user_search.go`), which
+  keeps the distinct identities in memory and follows new rows by rowid. Terms
+  are ANDed, `-` excludes, quotes keep a phrase, `*` and `?` are wildcards.
+  `field` narrows a search to `email`, `name`, `login`, or `repository`.
+- Both indexes rely on their source tables only gaining rows. Code that edits
+  or deletes such rows must also reset the index. While one is loading, its
+  endpoint answers 202 with `Retry-After` and a progress value.
   Pushers aggregate emails in commits they pushed, not emails proven to belong
   to them. Git identities are grouped independently by email, not display name.
   The panel only reads this index; the collector performs historical backfill.

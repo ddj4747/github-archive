@@ -241,13 +241,49 @@ Replace `../archive.bundle` and `COMMIT_ID` with the actual bundle path and
 commit ID. To restore just one snapshot, extract its ZIP and follow that
 project's own installation instructions.
 
+### Statistics
+
+The **Statistics** tab counts commits, GitHub events, and branch or tag updates
+for the last 24 hours, 7, 30, or 90 days, a year, or any dates you choose. Each total
+is compared with the same length of time before it. Enter an owner or
+`owner/repository` to limit everything on the page, apart from polling, to it.
+
+Click a day or longer bar to open just that span. Commit authors and email
+domains open the matching people in **Commit users**. **Export CSV** saves the
+numbers behind the chart. The address keeps the period and filter, so a view can
+be bookmarked. **Overview** shows the last year as a calendar; click a day to open
+its statistics.
+
+Commit counts use author dates in the indexed commits. Older periods can grow
+as the archiver indexes more history. After the panel starts, it reads that
+history once in the background, newest first, so the longer periods can take a
+moment to appear.
+
 ### Commit users and email history
 
 The **Commit users** tab lists GitHub pushers and Git author/committer identities
 found in your archive. Expand a row to see its email list, recorded names,
 author/committer roles, repositories, commit counts, and first/last dates.
-Search by username, name, email, or repository; the identity-type filter
-separates GitHub pushers from Git identities.
+Search by username, name, or email. **Match in** narrows the search to one of
+those or switches it to repositories, and **Show** separates GitHub pushers from
+Git identities. The buttons under the search box list the most common email
+domains.
+
+| Search | Finds |
+| --- | --- |
+| `anna` | Names, usernames, and emails containing "anna" |
+| `anna kowalski` | People matching both words, in any order |
+| `"anna kowalski"` | The exact phrase |
+| `*@gmail.com` | Every address at gmail.com |
+| `*@*.edu` | Every address ending in .edu |
+| `j?n*` | `?` is exactly one character, `*` is any number |
+| `*@gmail.com -bot` | Gmail addresses, without anyone matching "bot" |
+| `owner/project` | People with commits in a matching repository |
+
+A search with a wildcard has to match a whole email or username, or one whole
+word of a name. Put a backslash before `*` or `?` to search for the character itself.
+The first search after the panel starts reads the identity index once and shows
+its progress.
 
 Background workers backfill retained history and index new changes through a
 durable queue. Completed commits are tracked independently from credential

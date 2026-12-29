@@ -2,6 +2,7 @@ package panel
 
 import (
 	"fmt"
+	"math"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -79,6 +80,22 @@ func runPanelBenchmark(b *testing.B, path string) {
 	defer p.Close()
 	<-p.refIndexDone
 	b.Logf("reopen including tip check %v", time.Since(start))
+	start = time.Now()
+	p.startIdentityIndex()
+	<-p.identityReady
+	b.Logf("commit-user search index %v", time.Since(start))
+	start = time.Now()
+	p.startActivityIndex()
+	for i, span := range activityStages {
+		coverage := int64(math.MinInt64)
+		if span > 0 {
+			coverage = start.Add(time.Minute - span).UnixMilli()
+		}
+		for p.activity.coverage.Load() > coverage {
+			time.Sleep(time.Millisecond)
+		}
+		b.Logf("statistics index stage %d of %d %v", i+1, len(activityStages), time.Since(start))
+	}
 	b.Run("overview", func(b *testing.B) {
 		for b.Loop() {
 			for _, endpoint := range []string{"stats", "events?summary=1&limit=6", "targets?limit=6"} {
@@ -91,8 +108,9 @@ func runPanelBenchmark(b *testing.B, path string) {
 		"events?limit=20", "events?summary=1&limit=20", "events?type=PushEvent&limit=20", "filter-options",
 		"recent-ref-changes?limit=6", "refs?sort=newest&limit=20", "refs?sort=oldest&limit=20",
 		"refs?sort=newest&kind=rewrites&limit=20", "commit-users?limit=20", "workers",
-		"statistics?range=24h", "statistics?range=30d", "credentials?grouped=1&limit=20",
+		"statistics?range=24h", "statistics?range=30d", "statistics?range=1y", "statistics?range=1y&repository=org7", "activity-calendar", "credentials?grouped=1&limit=20",
 		"refs?sort=newest&limit=20&offset=10000",
+		"commit-users?limit=20&q=user42", "commit-users?limit=20&q=*@example.test",
 	} {
 		b.Run(endpoint, func(b *testing.B) {
 			for b.Loop() {

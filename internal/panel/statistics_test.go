@@ -31,7 +31,10 @@ func TestReportDistinctIdentitiesAndBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s, err := p.computeStatistics(t.Context(), "24h", statRanges["24h"], 330, now)
+	if err := p.activity.load(t.Context(), p.reports[0], p.reports[1]); err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.computeStatistics(t.Context(), statRanges["24h"].period("24h", 330, now), 330, "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +125,7 @@ func TestStatisticsSummarizesRecentActivity(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &month) != nil || month.Summary["active_people"] != 2 || len(month.Series) != 30 {
 		t.Fatalf("monthly statistics: %d %s", w.Code, w.Body.String())
 	}
-	if w = request(t, p, "GET", "/api/statistics?range=1y", "localhost:8765", "", ""); w.Code != 400 {
+	if w = request(t, p, "GET", "/api/statistics?range=5y", "localhost:8765", "", ""); w.Code != 400 {
 		t.Fatalf("unsupported range: %d", w.Code)
 	}
 }

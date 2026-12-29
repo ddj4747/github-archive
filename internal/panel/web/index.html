@@ -5,165 +5,249 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>GitHub Archive</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/plex-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
+  <script src="/statistics.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="#overview" aria-label="GitHub Archive overview"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 7.2 12 3l8 4.2v9.6L12 21l-8-4.2V7.2Z"/><path d="m4.4 7.5 7.6 4 7.6-4M12 11.5V21"/></svg></span><span><strong>archive</strong><small>GITHUB ACTIVITY</small></span></a>
-      <div class="sidebar-label">WORKSPACE</div>
+      <a class="brand" href="#overview"><svg class="icon" aria-hidden="true"><use href="/icons.svg#archive"/></svg>GitHub Archive</a>
       <nav class="nav" aria-label="Main navigation">
-        <a href="#overview" data-route="overview"><span class="nav-icon">◈</span> Overview</a>
-        <a href="#statistics" data-route="statistics"><span class="nav-icon">▥</span> Statistics</a>
-        <a href="#workers" data-route="workers"><span class="nav-icon">⚙</span> Workers</a>
-        <a href="#activity" data-route="activity"><span class="nav-icon">◷</span> Activity <span class="nav-count" id="nav-events">—</span></a>
-        <a href="#refs" data-route="refs"><span class="nav-icon">⑂</span> Ref history</a>
-        <a href="#credentials" data-route="credentials"><span class="nav-icon">⚿</span> Credentials</a>
-        <a href="#commit-users" data-route="commit-users"><span class="nav-icon">◎</span> Commit users</a>
-        <a href="#targets" data-route="targets"><span class="nav-icon">⌘</span> Targets</a>
+        <a href="#overview" data-route="overview"><svg class="icon" aria-hidden="true"><use href="/icons.svg#layout-list"/></svg>Overview</a>
+        <a href="#statistics" data-route="statistics"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chart-column"/></svg>Statistics</a>
+        <a href="#workers" data-route="workers"><svg class="icon" aria-hidden="true"><use href="/icons.svg#cpu"/></svg>Workers</a>
+        <a href="#activity" data-route="activity"><svg class="icon" aria-hidden="true"><use href="/icons.svg#history"/></svg>Activity</a>
+        <a href="#refs" data-route="refs"><svg class="icon" aria-hidden="true"><use href="/icons.svg#git-branch"/></svg>Ref history</a>
+        <a href="#credentials" data-route="credentials"><svg class="icon" aria-hidden="true"><use href="/icons.svg#key-round"/></svg>Credentials</a>
+        <a href="#commit-users" data-route="commit-users"><svg class="icon" aria-hidden="true"><use href="/icons.svg#contact-round"/></svg>Commit users</a>
+        <a href="#targets" data-route="targets"><svg class="icon" aria-hidden="true"><use href="/icons.svg#eye"/></svg>Targets</a>
       </nav>
-      <div class="sidebar-bottom" role="status" aria-live="polite"><span class="status-dot offline" id="worker-dot" aria-hidden="true"></span><span id="worker-label">Checking archiver<small id="worker-detail">Loading status…</small></span></div>
+      <div class="sidebar-bottom">
+        <div class="worker-status" role="status" aria-live="polite"><span class="status-dot offline" id="worker-dot" aria-hidden="true"></span><span id="worker-label">Checking archiver<small id="worker-detail">Loading status…</small></span></div>
+        <div class="refresh-status"><span id="live-status" class="live-status" role="status">Refreshes every 10 seconds</span><button class="icon-button" id="refresh" type="button" aria-label="Refresh now" title="Refresh now"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg></button></div>
+      </div>
     </aside>
     <main class="main">
-      <header class="topbar"><div class="breadcrumb"><span>Workspace</span><span class="crumb-slash">/</span><strong id="breadcrumb">Overview</strong></div><div class="top-actions"><span id="live-status" class="live-status" role="status" aria-live="polite">Live updates on</span><span class="local-pill"><span class="status-dot"></span> ARCHIVE</span><button class="icon-button" id="refresh" type="button" aria-label="Refresh data" title="Refresh data">↻</button></div></header>
       <div class="content">
         <div class="global-message" id="notice" role="status" aria-live="polite" hidden></div>
+
         <section class="page" id="page-overview" aria-labelledby="overview-title">
-          <div class="page-heading"><div><div class="eyebrow">YOUR ARCHIVE <span> / </span> AT A GLANCE</div><h1 id="overview-title">Overview<span class="heading-period">.</span></h1><p>A lasting record of the activity you care about.</p></div><button class="button secondary" data-go="targets" type="button">Manage targets <span>⌘</span></button></div>
+          <div class="page-heading"><h1 id="overview-title">Overview</h1><button class="button secondary" data-go="targets" type="button">Manage targets</button></div>
           <div class="worker-guidance" id="worker-guidance" hidden><strong>The archiver is stopped</strong><p>In a PowerShell window, run <code>powershell -NoProfile -ExecutionPolicy Bypass -File .\StartArchive.ps1</code> from the project folder. If prompted to sign in, run <code>git credential-manager github login</code> first.</p></div>
-          <div class="stats-grid">
-            <article class="stat-card"><div class="stat-top"><span>ACTIVITY EVENTS</span><span class="stat-icon violet">◷</span></div><strong id="stat-events">—</strong><p>Recorded in your archive</p></article>
-            <article class="stat-card"><div class="stat-top"><span>REF CHANGES</span><span class="stat-icon blue">⑂</span></div><strong id="stat-refs">—</strong><p>Branch and tag updates</p></article>
-            <article class="stat-card"><div class="stat-top"><span>REPOSITORIES</span><span class="stat-icon mint">▣</span></div><strong id="stat-repos">—</strong><p>Configured and discovered</p></article>
-            <article class="stat-card"><div class="stat-top"><span>PEOPLE</span><span class="stat-icon amber">◎</span></div><strong id="stat-users">—</strong><p>Configured accounts</p></article>
+          <dl class="figures" id="overview-figures">
+            <div class="figure"><dt>Activity events</dt><dd id="stat-events">—</dd></div>
+            <div class="figure"><dt>Ref changes</dt><dd id="stat-refs">—</dd></div>
+            <div class="figure"><dt>Repositories</dt><dd id="stat-repos">—</dd></div>
+            <div class="figure"><dt>People tracked</dt><dd id="stat-users">—</dd></div>
+          </dl>
+          <article class="panel calendar-panel">
+            <div class="panel-heading"><div><h2>The last year</h2><p class="panel-description" id="calendar-summary">Loading history…</p></div>
+              <label class="inline-select"><span class="visually-hidden">Calendar shows</span><select id="calendar-metric"><option value="commits">Commits</option><option value="events">GitHub events</option><option value="ref_changes">Ref updates</option></select></label></div>
+            <div id="calendar" class="calendar"><div class="state">Loading history…</div></div>
+          </article>
+          <div class="overview-grid">
+            <article class="panel"><div class="panel-heading"><h2>Recent activity</h2><button class="text-button" data-go="activity" type="button">View all</button></div><div class="activity-list" id="recent-activity"><div class="state">Loading activity…</div></div></article>
+            <article class="panel"><div class="panel-heading"><h2>Repositories</h2><button class="text-button" data-go="targets" type="button">Manage</button></div><div class="target-list" id="overview-repos"><div class="state">Loading repositories…</div></div></article>
           </div>
-          <div class="overview-grid"><article class="panel"><div class="panel-heading"><div><div class="section-kicker">LATEST UPDATES</div><h2>Recent activity</h2></div><button class="text-button" data-go="activity" type="button">View all</button></div><div class="activity-list" id="recent-activity"><div class="state">Loading activity…</div></div></article>
-          <article class="panel"><div class="panel-heading"><div><div class="section-kicker">TRACKED TARGETS</div><h2>Repositories</h2></div><button class="text-button" data-go="targets" type="button">Manage</button></div><div class="target-list" id="overview-repos"><div class="state">Loading repositories…</div></div><div class="panel-foot">Mirrors are kept in your local archive.</div></article></div>
-          <div class="overview-note"><span class="note-icon">✦</span><div><strong>History that stays with you</strong><p>Recorded activity and previous Git objects remain available in your archive as repositories change.</p></div></div>
         </section>
+
         <section class="page" id="page-statistics" aria-labelledby="statistics-title" hidden>
-          <div class="page-heading"><div><div class="eyebrow">YOUR ARCHIVE <span> / </span> TRENDS</div><h1 id="statistics-title">Statistics<span class="heading-period">.</span></h1><p>Commits, pushes, and ref changes recorded across your targets.</p></div>
-            <div class="range-switch" role="group" aria-label="Statistics period"><button type="button" class="button secondary" data-stats-range="24h" aria-pressed="true">24 hours</button><button type="button" class="button secondary" data-stats-range="7d" aria-pressed="false">7 days</button><button type="button" class="button secondary" data-stats-range="30d" aria-pressed="false">30 days</button></div></div>
+          <div class="page-heading"><h1 id="statistics-title">Statistics</h1><button class="button secondary" id="stats-export" type="button" disabled>Export CSV</button></div>
+          <form id="stats-filter" class="period-bar" aria-label="Statistics period and filter">
+            <div class="segments" role="group" aria-label="Period">
+              <button type="button" data-stats-range="24h">24 hours</button><button type="button" data-stats-range="7d">7 days</button><button type="button" data-stats-range="30d">30 days</button><button type="button" data-stats-range="90d">90 days</button><button type="button" data-stats-range="1y">1 year</button><button type="button" data-stats-range="custom">Custom</button>
+            </div>
+            <div class="custom-period" id="stats-custom" hidden>
+              <label>From<input type="date" name="from"></label>
+              <label>To<input type="date" name="to"></label>
+              <button class="button primary" type="submit">Show period</button>
+            </div>
+            <label class="period-repository">Repository or owner<input name="repository" list="stats-repository-options" placeholder="All repositories" autocomplete="off" maxlength="200"><datalist id="stats-repository-options"></datalist></label>
+          </form>
           <p id="stats-status" class="global-message error" role="status" hidden></p>
-          <div class="stats-grid">
-            <article class="stat-card"><div class="stat-top"><span>COMMITS · LAST HOUR</span><span class="stat-icon mint">●</span></div><strong id="stat-commits-hour">—</strong><p id="stat-commits-day">— in the last 24 hours</p></article>
-            <article class="stat-card"><div class="stat-top"><span>GITHUB EVENTS · LAST HOUR</span><span class="stat-icon violet">◷</span></div><strong id="stat-events-hour">—</strong><p id="stat-events-day">— in the last 24 hours</p></article>
-            <article class="stat-card"><div class="stat-top"><span>REF UPDATES · LAST HOUR</span><span class="stat-icon blue">⑂</span></div><strong id="stat-refs-hour">—</strong><p id="stat-refs-day">— in the last 24 hours</p></article>
-            <article class="stat-card"><div class="stat-top"><span>FORCE-PUSHES</span><span class="stat-icon amber">⚠</span></div><strong id="stat-force">—</strong><p id="stat-deletions">— deletions in this period</p></article>
+          <article class="panel chart-panel">
+            <div class="metric-tabs" role="group" aria-label="Chart metric">
+              <button type="button" data-stats-metric="commits"><span>Commits</span><strong id="stats-total-commits">—</strong><small id="stats-delta-commits"></small></button>
+              <button type="button" data-stats-metric="events"><span>GitHub events</span><strong id="stats-total-events">—</strong><small id="stats-delta-events"></small></button>
+              <button type="button" data-stats-metric="ref_changes"><span>Ref updates</span><strong id="stats-total-ref_changes">—</strong><small id="stats-delta-ref_changes"></small></button>
+            </div>
+            <div class="chart-readout"><span id="stats-readout">Loading…</span><span class="chart-key"><span class="key-line" aria-hidden="true"></span><span id="stats-previous-label">Previous period</span></span></div>
+            <div id="stats-timeline" class="stats-chart"><div class="state">Loading statistics…</div></div>
+          </article>
+          <dl class="figures" id="stats-figures"></dl>
+          <div class="columns wide-left">
+            <article class="panel"><div class="panel-heading"><h2>Most active repositories</h2></div><div id="stats-repos" class="bar-list"></div></article>
+            <article class="panel"><div class="panel-heading"><h2>Event types</h2></div><div id="stats-types" class="bar-list"></div></article>
           </div>
-          <article class="panel stats-panel"><div class="panel-heading"><div><div class="section-kicker">OVER TIME</div><h2>Activity</h2><p class="panel-description" id="stats-active">Loading…</p></div></div><div id="stats-timeline" class="stats-chart"><div class="state">Loading statistics…</div></div><div class="panel-foot">Commits use committer dates from archived Git history. Ref updates are changes the archiver observed, excluding the branches recorded when a repository is first mirrored.</div></article>
-          <div class="stats-columns">
-            <article class="panel"><div class="panel-heading"><div><div class="section-kicker">MOST ACTIVE</div><h2>Repositories</h2></div></div><div id="stats-repos" class="bar-list"></div></article>
-            <article class="panel"><div class="panel-heading"><div><div class="section-kicker">GITHUB EVENTS</div><h2>Event types</h2></div></div><div id="stats-types" class="bar-list"></div></article>
-            <article class="panel"><div class="panel-heading"><div><div class="section-kicker">GITHUB EVENTS</div><h2>Most active people</h2></div></div><div id="stats-actors" class="bar-list"></div></article>
-            <article class="panel"><div class="panel-heading"><div><div class="section-kicker">GIT HISTORY</div><h2>Top commit authors</h2></div></div><div id="stats-authors" class="bar-list"></div></article>
+          <article class="panel">
+            <div class="panel-heading"><div><h2>When commits happen</h2><p class="panel-description">Weekday and hour in your time zone</p></div></div>
+            <div class="rhythm"><div id="stats-heatmap" class="heatmap-wrap"></div><dl id="stats-patterns" class="patterns"></dl></div>
+          </article>
+          <div class="columns">
+            <article class="panel"><div class="panel-heading"><h2>Commit authors</h2></div><div id="stats-authors" class="bar-list"></div></article>
+            <article class="panel"><div class="panel-heading"><h2>People with GitHub events</h2></div><div id="stats-actors" class="bar-list"></div></article>
           </div>
-          <article class="panel stats-panel"><div class="panel-heading"><div><div class="section-kicker">YOUR LOCAL TIME</div><h2>When commits happen</h2><p class="panel-description">Commits in this period by weekday and hour.</p></div></div><div id="stats-heatmap" class="heatmap-wrap"></div></article>
-          <article class="panel stats-panel"><div class="panel-heading"><div><div class="section-kicker">REWRITTEN HISTORY</div><h2>Recent force-pushes and deletions</h2></div><button class="text-button" type="button" id="stats-all-rewrites">View all</button></div><div id="stats-rewrites" class="ref-list"></div></article>
-          <article class="panel stats-panel"><div class="panel-heading"><div><div class="section-kicker">COLLECTOR</div><h2>Polling</h2><p class="panel-description">How recently discovered repositories were checked, and the archiver's current plan.</p></div></div><div id="stats-polling" class="stat-facts"></div></article>
+          <div class="columns wide-left">
+            <article class="panel"><div class="panel-heading"><div><h2>Author email domains</h2><p class="panel-description">Choose one to find its commit users</p></div></div><div id="stats-domains" class="bar-list"></div></article>
+            <article class="panel"><div class="panel-heading"><h2>Ref updates by type</h2></div><div id="stats-kinds" class="bar-list"></div></article>
+          </div>
+          <article class="panel"><div class="panel-heading"><h2>Force-pushes and deletions</h2><button class="text-button" type="button" id="stats-all-rewrites">View all</button></div><div id="stats-rewrites" class="ref-list"></div></article>
+          <article class="panel"><div class="panel-heading"><div><h2>Polling</h2><p class="panel-description" id="stats-now">How recently repositories were checked</p></div></div><dl id="stats-polling" class="facts"></dl></article>
+          <p class="footnote">Commits use committer dates from archived Git history. Ref updates are changes the archiver observed, without the branches recorded when a repository is first mirrored.</p>
         </section>
+
         <section class="page" id="page-workers" aria-labelledby="workers-title" hidden>
-          <div class="page-heading"><div><div class="eyebrow">YOUR ARCHIVE <span> / </span> BACKGROUND WORK</div><h1 id="workers-title">Workers<span class="heading-period">.</span></h1><p>What the archiver is checking, scanning, and indexing right now.</p></div></div>
+          <div class="page-heading"><h1 id="workers-title">Workers</h1></div>
           <p id="workers-status" class="global-message error" role="status" hidden></p>
           <p id="workers-stale" class="worker-stale" role="status" hidden></p>
-          <div class="stats-grid">
-            <article class="stat-card"><div class="stat-top"><span>ARCHIVER</span><span class="stat-icon mint" id="workers-dot">●</span></div><strong id="workers-state">—</strong><p id="workers-uptime">—</p></article>
-            <article class="stat-card"><div class="stat-top"><span>CHECKS RUNNING</span><span class="stat-icon blue">⑂</span></div><strong id="workers-busy">—</strong><p id="workers-waiting">—</p></article>
-            <article class="stat-card"><div class="stat-top"><span>CHECKS · LAST HOUR</span><span class="stat-icon violet">◷</span></div><strong id="workers-done">—</strong><p id="workers-failed">—</p></article>
-            <article class="stat-card"><div class="stat-top"><span>FRIEND ROTATION</span><span class="stat-icon amber">↻</span></div><strong id="workers-rotation">—</strong><p id="workers-rotation-detail">—</p></article>
+          <dl class="figures">
+            <div class="figure"><dt>Archiver</dt><dd id="workers-state">—</dd><dd class="figure-note" id="workers-uptime">—</dd></div>
+            <div class="figure"><dt>Checks running</dt><dd id="workers-busy">—</dd><dd class="figure-note" id="workers-waiting">—</dd></div>
+            <div class="figure"><dt>Checks in the last hour</dt><dd id="workers-done">—</dd><dd class="figure-note" id="workers-failed">—</dd></div>
+            <div class="figure"><dt>Friend rotation</dt><dd id="workers-rotation">—</dd><dd class="figure-note" id="workers-rotation-detail">—</dd></div>
+          </dl>
+          <article class="panel"><div class="panel-heading"><div><h2>Running now</h2><p class="panel-description" id="workers-next">Loading…</p></div></div><div id="workers-running" class="job-list"><div class="state">Loading workers…</div></div></article>
+          <div class="columns">
+            <article class="panel"><div class="panel-heading"><div><h2>Friend rotation</h2><p class="panel-description">People and repositories added through friends</p></div></div><div id="workers-rotation-panel" class="worker-body"></div></article>
+            <article class="panel"><div class="panel-heading"><h2>Checks in the last hour</h2></div><div id="workers-hour" class="bar-list"></div></article>
+            <article class="panel"><div class="panel-heading"><div><h2>Credential scanner</h2><p class="panel-description">Looks for leaked secrets in archived commits</p></div></div><div id="workers-credentials" class="worker-body"></div></article>
+            <article class="panel"><div class="panel-heading"><div><h2>Commit identity indexer</h2><p class="panel-description">Records authors, committers and pushers</p></div></div><div id="workers-identities" class="worker-body"></div></article>
           </div>
-          <article class="panel stats-panel"><div class="panel-heading"><div><div class="section-kicker">COLLECTOR</div><h2>Running now</h2><p class="panel-description" id="workers-next">Loading…</p></div></div><div id="workers-running" class="job-list"><div class="state">Loading workers…</div></div></article>
-          <div class="stats-columns">
-            <article class="panel"><div class="panel-heading"><div><div class="section-kicker">COLLECTOR</div><h2>Friend rotation progress</h2><p class="panel-description">Friend-added people and repositories checked within the current rotation.</p></div></div><div id="workers-rotation-panel" class="worker-body"></div></article>
-            <article class="panel"><div class="panel-heading"><div><div class="section-kicker">COLLECTOR</div><h2>Checks in the last hour</h2><p class="panel-description">Completed polls by type, including failures.</p></div></div><div id="workers-hour" class="bar-list"></div></article>
-            <article class="panel"><div class="panel-heading"><div><div class="section-kicker">2 BACKGROUND WORKERS</div><h2>Credential scanner</h2><p class="panel-description">Scans archived commits for leaked secrets.</p></div></div><div id="workers-credentials" class="worker-body"></div></article>
-            <article class="panel"><div class="panel-heading"><div><div class="section-kicker">2 BACKGROUND WORKERS</div><h2>Commit identity indexer</h2><p class="panel-description">Records commit authors, committers, and pushers for Commit users.</p></div></div><div id="workers-identities" class="worker-body"></div></article>
-          </div>
-          <article class="panel stats-panel"><div class="panel-heading"><div><div class="section-kicker">COLLECTOR</div><h2>Recent checks</h2><p class="panel-description">The latest finished polls, newest first.</p></div></div><div id="workers-recent" class="job-list"></div></article>
-          <article class="panel stats-panel"><div class="panel-heading"><div><div class="section-kicker">PANEL</div><h2>Panel tasks</h2><p class="panel-description">Background work done by this panel rather than the archiver.</p></div></div><div id="workers-panel-tasks" class="stat-facts"></div></article>
+          <article class="panel"><div class="panel-heading"><h2>Recent checks</h2></div><div id="workers-recent" class="job-list"></div></article>
+          <article class="panel"><div class="panel-heading"><div><h2>Panel tasks</h2><p class="panel-description">Work done by this panel, not the archiver</p></div></div><dl id="workers-panel-tasks" class="facts"></dl></article>
         </section>
-        <section class="page" id="page-activity" aria-labelledby="activity-title" hidden><div class="page-heading"><div><div class="eyebrow">EXPLORE <span> / </span> EVENTS</div><h1 id="activity-title">Activity<span class="heading-period">.</span></h1><p>Browse the events recorded across your archive.</p></div><div class="export-actions"><button class="button secondary" type="button" data-export="events" data-format="csv">Export CSV</button><button class="button secondary" type="button" data-export="events" data-format="json">Export JSON</button></div></div>
-          <div class="panel"><form id="event-filter" class="filters event-filters"><div class="option-filter" data-option="event_types"><label for="filter-type">Event type</label><input class="option-search" aria-label="Search event types" placeholder="Search event types" autocomplete="off"><select id="filter-type" name="type"><option value="">All event types</option></select><div class="option-paging"><button type="button" class="option-prev" disabled>Previous</button><span class="option-status" role="status"></span><button type="button" class="option-next" disabled>Next</button></div></div><div class="option-filter" data-option="users"><label for="filter-login">Actor</label><input class="option-search" aria-label="Search actors" placeholder="Search actors" autocomplete="off"><select id="filter-login" name="login"><option value="">All actors</option></select><div class="option-paging"><button type="button" class="option-prev" disabled>Previous</button><span class="option-status" role="status"></span><button type="button" class="option-next" disabled>Next</button></div></div><div class="option-filter" data-option="repositories"><label for="filter-repo">Repository</label><input class="option-search" aria-label="Search repositories" placeholder="Search repositories" autocomplete="off"><select id="filter-repo" name="repo"><option value="">All repositories</option></select><div class="option-paging"><button type="button" class="option-prev" disabled>Previous</button><span class="option-status" role="status"></span><button type="button" class="option-next" disabled>Next</button></div></div><label>Scope <span class="optional">optional</span><input name="scope" placeholder="e.g. repo:owner/name" autocomplete="off"></label><label class="filter-grow">Search event text<input name="q" placeholder="Search events" autocomplete="off"></label><div class="date-filter-controls">
-  <label>From date<input type="date" name="from_date"></label>
-  <label>To date<input type="date" name="to_date"></label>
-  <label>Sort by date<select name="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
-</div>
-<div class="date-filter-actions"><button class="button primary" type="submit">Apply filters</button><button class="button subtle" type="reset">Clear</button></div>
-<p id="event-date-error" class="date-filter-error" role="alert" hidden></p></form><div class="list-header"><span>EVENT</span><span>RECORDED ACTIVITY</span><span>TIME</span></div><div id="event-list" class="activity-list"><div class="state">Loading events…</div></div><div class="pagination"><span id="event-page-label">Page 1</span><div><button class="button subtle" type="button" id="event-prev">Previous</button><button class="button subtle" type="button" id="event-next">Next</button></div></div></div>
-        </section>
-        <section class="page" id="page-refs" aria-labelledby="refs-title" hidden><div class="page-heading"><div><div class="eyebrow">EXPLORE <span> / </span> GIT HISTORY</div><h1 id="refs-title">Ref history<span class="heading-period">.</span></h1><p>Follow branch and tag changes, including replaced or deleted tips.</p></div><div class="export-actions"><button class="button secondary" type="button" data-export="refs" data-format="csv">Export CSV</button><button class="button secondary" type="button" data-export="refs" data-format="json">Export JSON</button></div></div>
-          <div class="panel"><form id="ref-filter" class="filters"><label>Owner<input name="owner" placeholder="Repository owner" autocomplete="off"></label><label>Repository<input name="repository" placeholder="owner/repository or name" autocomplete="off"></label><label>Change type<select name="kind"><option value="">All changes</option><option value="create">Created</option><option value="fast_forward">Fast-forward</option><option value="force_push">Force-push</option><option value="delete">Deleted</option></select></label><label>Branch or tag<input name="ref" placeholder="e.g. main" autocomplete="off"></label>
-<div class="date-filter-controls">
-  <label>From date<input type="date" name="from_date"></label>
-  <label>To date<input type="date" name="to_date"></label>
-  <label>Sort by date<select name="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
-</div>
-<label class="check-label ref-undated"><input type="checkbox" name="include_undated" value="1"> Include undated changes</label>
-<div class="date-filter-actions"><button class="button primary" type="submit">Apply filters</button><button class="button subtle" type="reset">Clear</button></div>
-<p id="ref-date-error" class="date-filter-error" role="alert" hidden></p>
-</form><div class="panel-foot">Dates use the archive observation or a matching GitHub push. For older entries, the tip commit date is shown when available. It can predate the ref change.</div><div id="ref-list" class="ref-list"><div class="state">Loading ref changes…</div></div><div class="pagination"><span id="ref-page-label">Page 1</span><div><button class="button subtle" type="button" id="ref-prev">Previous</button><button class="button subtle" type="button" id="ref-next">Next</button></div></div></div>
-        </section>
-        <section class="page" id="page-credentials" aria-labelledby="credentials-title" hidden>
-          <div class="page-heading"><div><div class="eyebrow">LOCAL SCANNER <span> / </span> FINDINGS</div><h1 id="credentials-title">Credentials<span class="heading-period">.</span></h1><p>Potential secrets found in retained repository history.</p></div><button class="button secondary" id="credential-rescan" type="button">Rescan all commits</button></div>
+
+        <section class="page" id="page-activity" aria-labelledby="activity-title" hidden>
+          <div class="page-heading"><h1 id="activity-title">Activity</h1><div class="button-row"><button class="button secondary" type="button" data-export="events" data-format="csv">Export CSV</button><button class="button secondary" type="button" data-export="events" data-format="json">Export JSON</button></div></div>
           <div class="panel">
-            <div class="panel-foot">Betterleaks scans retained commit changes locally with its built-in rules and token-efficiency filters. Credential validation is explicitly disabled; no uploads. Rescan all commits rechecks all known repositories, regardless of these filters; the collector must be running with Betterleaks installed. Superseded findings remain available under Show filtered candidates. Values stay in <code>credentials.sqlite</code>; expand a finding to view it.</div>
-            <p id="credential-status" class="credential-status" role="status" aria-live="polite">Loading scanner status…</p>
+            <form id="event-filter" class="filters event-filters">
+              <div class="option-filter" data-option="event_types"><label for="filter-type">Event type</label><input class="option-search" aria-label="Search event types" placeholder="Search event types" autocomplete="off"><select id="filter-type" name="type"><option value="">All event types</option></select><div class="option-paging"><button type="button" class="option-prev" disabled>Previous</button><span class="option-status" role="status"></span><button type="button" class="option-next" disabled>Next</button></div></div>
+              <div class="option-filter" data-option="users"><label for="filter-login">Actor</label><input class="option-search" aria-label="Search actors" placeholder="Search actors" autocomplete="off"><select id="filter-login" name="login"><option value="">All actors</option></select><div class="option-paging"><button type="button" class="option-prev" disabled>Previous</button><span class="option-status" role="status"></span><button type="button" class="option-next" disabled>Next</button></div></div>
+              <div class="option-filter" data-option="repositories"><label for="filter-repo">Repository</label><input class="option-search" aria-label="Search repositories" placeholder="Search repositories" autocomplete="off"><select id="filter-repo" name="repo"><option value="">All repositories</option></select><div class="option-paging"><button type="button" class="option-prev" disabled>Previous</button><span class="option-status" role="status"></span><button type="button" class="option-next" disabled>Next</button></div></div>
+              <label>Scope<input name="scope" placeholder="repo:owner/name" autocomplete="off"></label>
+              <label class="filter-grow">Event text<input name="q" placeholder="Search events" autocomplete="off"></label>
+              <label>From<input type="date" name="from_date"></label>
+              <label>To<input type="date" name="to_date"></label>
+              <label>Order<select name="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
+              <div class="filter-actions"><button class="button primary" type="submit">Apply filters</button><button class="button subtle" type="reset">Clear</button></div>
+              <p id="event-date-error" class="filter-error" role="alert" hidden></p>
+            </form>
+            <div id="event-list" class="activity-list"><div class="state">Loading events…</div></div>
+            <div class="pagination"><span id="event-page-label">Page 1</span><div class="button-row"><button class="button subtle" type="button" id="event-prev">Previous</button><button class="button subtle" type="button" id="event-next">Next</button></div></div>
+          </div>
+        </section>
+
+        <section class="page" id="page-refs" aria-labelledby="refs-title" hidden>
+          <div class="page-heading"><h1 id="refs-title">Ref history</h1><div class="button-row"><button class="button secondary" type="button" data-export="refs" data-format="csv">Export CSV</button><button class="button secondary" type="button" data-export="refs" data-format="json">Export JSON</button></div></div>
+          <div class="panel">
+            <form id="ref-filter" class="filters">
+              <label>Owner<input name="owner" placeholder="Repository owner" autocomplete="off"></label>
+              <label>Repository<input name="repository" placeholder="Name" autocomplete="off"></label>
+              <label>Change type<select name="kind"><option value="">All changes</option><option value="create">Created</option><option value="fast_forward">Fast-forward</option><option value="force_push">Force-push</option><option value="delete">Deleted</option></select></label>
+              <label>Branch or tag<input name="ref" placeholder="main" autocomplete="off"></label>
+              <label>From<input type="date" name="from_date"></label>
+              <label>To<input type="date" name="to_date"></label>
+              <label>Order<select name="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
+              <div class="filter-actions"><label class="check-label"><input type="checkbox" name="include_undated" value="1"> Include undated changes</label><button class="button primary" type="submit">Apply filters</button><button class="button subtle" type="reset">Clear</button></div>
+              <p id="ref-date-error" class="filter-error" role="alert" hidden></p>
+            </form>
+            <div id="ref-list" class="ref-list"><div class="state">Loading ref changes…</div></div>
+            <div class="pagination"><span id="ref-page-label">Page 1</span><div class="button-row"><button class="button subtle" type="button" id="ref-prev">Previous</button><button class="button subtle" type="button" id="ref-next">Next</button></div></div>
+          </div>
+          <p class="footnote">Dates come from the archiver's observation or a matching GitHub push. Older entries show the tip commit date when there is one, which can be earlier than the change itself.</p>
+        </section>
+
+        <section class="page" id="page-credentials" aria-labelledby="credentials-title" hidden>
+          <div class="page-heading"><h1 id="credentials-title">Credentials</h1><button class="button secondary" id="credential-rescan" type="button">Rescan all commits</button></div>
+          <div class="panel">
             <form id="credential-filter" class="filters">
+              <label class="filter-grow">Findings<input name="q" placeholder="Repository, file, or secret type" maxlength="500" autocomplete="off"></label>
               <label>Owner<input name="owner" placeholder="Repository owner" autocomplete="off"></label>
               <label>Repository<input name="name" placeholder="Repository name" autocomplete="off"></label>
-              <label class="filter-grow">Search findings<input name="q" placeholder="Repository, file, or secret type" maxlength="500" autocomplete="off"></label>
-              <label class="check-label"><input type="checkbox" name="include_suppressed" value="1"> Show filtered candidates</label>
-              <div class="date-filter-actions"><button class="button primary" type="submit">Apply filters</button><button class="button subtle" type="reset">Clear</button></div>
+              <div class="filter-actions"><label class="check-label"><input type="checkbox" name="include_suppressed" value="1"> Show filtered candidates</label><button class="button primary" type="submit">Apply filters</button><button class="button subtle" type="reset">Clear</button></div>
             </form>
+            <p id="credential-status" class="list-status" role="status" aria-live="polite">Loading scanner status…</p>
             <div id="credential-list"><div class="state">Loading findings…</div></div>
-            <div class="pagination"><span id="credential-page-label">Page 1</span><div><button class="button subtle" type="button" id="credential-prev" disabled>Previous</button><button class="button subtle" type="button" id="credential-next" disabled>Next</button></div></div>
+            <div class="pagination"><span id="credential-page-label">Page 1</span><div class="button-row"><button class="button subtle" type="button" id="credential-prev" disabled>Previous</button><button class="button subtle" type="button" id="credential-next" disabled>Next</button></div></div>
           </div>
+          <p class="footnote">Betterleaks scans retained commits on this machine with its built-in rules and token-efficiency filters. It does not validate or upload credentials. Values stay in <code>credentials.sqlite</code>. A rescan covers every known repository whatever the filters say, and needs a running collector with Betterleaks installed. Superseded findings stay available under Show filtered candidates.</p>
         </section>
+
         <section class="page" id="page-commit-users" aria-labelledby="commit-users-title" hidden>
-          <div class="page-heading"><div><div class="eyebrow">RETAINED HISTORY <span> / </span> IDENTITIES</div><h1 id="commit-users-title">Commit users<span class="heading-period">.</span></h1><p>Names and emails recorded in archived commits, including older history.</p></div></div>
+          <div class="page-heading"><h1 id="commit-users-title">Commit users</h1></div>
           <div class="panel">
-            <div class="panel-foot">GitHub pushers and Git author/committer identities are shown separately. Emails in a user's pushed commits may belong to other people; Git identities are unverified claims. Coverage is limited to retained Git objects and archived push events, not a person's entire GitHub history.</div>
-            <p id="commit-user-status" class="credential-status" role="status" aria-live="polite">Loading index status…</p>
             <form id="commit-user-filter" class="filters" role="search" aria-label="Search commit users">
-              <label class="filter-grow">Search users and emails<input name="q" placeholder="Username, email, name, or repository" maxlength="500" autocomplete="off"></label>
-              <label>Identity type<select name="kind"><option value="">All users and identities</option><option value="pusher">GitHub pushers</option><option value="identity">Git authors and committers</option></select></label>
-              <div class="date-filter-actions"><button class="button primary" type="submit">Apply filters</button><button class="button subtle" type="reset">Clear</button></div>
+              <label class="filter-grow">Search<input name="q" placeholder="anna or *@gmail.com" maxlength="500" autocomplete="off" spellcheck="false" aria-describedby="commit-user-syntax"></label>
+              <label>Match in<select name="field"><option value="">Names and emails</option><option value="email">Email</option><option value="name">Name</option><option value="login">GitHub username</option><option value="repository">Repository</option></select></label>
+              <label>Show<select name="kind"><option value="">Everyone</option><option value="pusher">GitHub pushers</option><option value="identity">Git authors and committers</option></select></label>
+              <div class="filter-actions"><button class="button primary" type="submit">Search</button><button class="button subtle" type="reset">Clear</button></div>
+              <div class="search-help" id="commit-user-syntax"><p><code>*</code> stands for any characters and <code>?</code> for one. Put <code>-</code> in front to leave people out, and quotes around a phrase.</p><div id="commit-user-domains" class="domains" role="group" aria-label="Common email domains" hidden></div></div>
             </form>
+            <p id="commit-user-status" class="list-status" role="status" aria-live="polite">Loading index status…</p>
+            <div class="user-columns" aria-hidden="true"><span>User</span><span>Email or name</span><span>Emails</span><span>Commits</span><span>Repositories</span></div>
             <div id="commit-user-list"><div class="state">Loading commit users…</div></div>
-            <div class="pagination"><span id="commit-user-page-label">Page 1</span><div><button class="button subtle" type="button" id="commit-user-prev" disabled>Previous</button><button class="button subtle" type="button" id="commit-user-next" disabled>Next</button></div></div>
+            <div class="pagination"><span id="commit-user-page-label">Page 1</span><div class="button-row"><button class="button subtle" type="button" id="commit-user-prev" disabled>Previous</button><button class="button subtle" type="button" id="commit-user-next" disabled>Next</button></div></div>
           </div>
+          <p class="footnote">GitHub pushers and Git identities are listed separately. The emails in someone's pushed commits may belong to other people, and names and emails in Git are not verified. The list covers retained Git objects and archived push events, not a person's whole GitHub history.</p>
         </section>
-        <section class="page" id="page-targets" aria-labelledby="targets-title" hidden><div class="page-heading"><div><div class="eyebrow">CONFIGURATION <span> / </span> WATCHLIST</div><h1 id="targets-title">Targets<span class="heading-period">.</span></h1><p>Choose which repositories and people to keep in your archive.</p></div><div class="hint-pill">Changes apply while the archiver is running</div></div>
-          <div class="target-grid"><article class="panel"><div class="panel-heading"><div><div class="section-kicker">MIRRORS</div><h2>Repositories</h2></div><span class="count-pill" id="repo-count">—</span></div><div id="configured-repos" class="target-list"><div class="state">Loading repositories…</div></div><div class="pagination"><span id="target-page-label">Page 1</span><div><button class="button subtle" type="button" id="target-prev" aria-label="Previous repositories page" disabled>Previous</button><button class="button subtle" type="button" id="target-next" aria-label="Next repositories page" disabled>Next</button></div></div><form class="add-form" id="repo-form"><div class="form-title">Add a repository</div><div class="form-row"><label>Owner<input name="owner" required placeholder="octocat" autocomplete="off"></label><label>Repository<input name="name" required placeholder="Hello-World" autocomplete="off"></label></div><label>Poll interval <span class="optional">optional</span><input name="poll_interval" placeholder="Use default, e.g. 15m" autocomplete="off"></label><button type="submit" class="button primary">Add repository</button></form></article>
-          <article class="panel"><div class="panel-heading"><div><div class="section-kicker">ACTIVITY FEEDS</div><h2>People</h2></div><div class="export-actions"><button class="button subtle" type="button" id="check-all-friends">Check friends</button><span class="count-pill" id="user-count">—</span></div></div><div id="configured-users" class="target-list"><div class="state">Loading people…</div></div><div class="pagination" aria-label="People pagination"><span id="target-user-page-label">Page 1</span><div><button class="button subtle" type="button" id="target-user-prev" aria-label="Previous people page" disabled>Previous</button><button class="button subtle" type="button" id="target-user-next" aria-label="Next people page" disabled>Next</button></div></div><form class="add-form" id="user-form"><div class="form-title">Add a person</div><div class="search-user"><label>Find a GitHub user<input id="user-search" placeholder="Search by username" autocomplete="off"></label><button class="button secondary" id="user-search-button" type="button">Search</button></div><div id="user-search-status" class="search-status" role="status" aria-live="polite"></div><div id="user-search-results" class="search-results"></div><div class="form-row"><label>GitHub username<input name="login" required placeholder="octocat" autocomplete="off"></label><label>Poll interval <span class="optional">optional</span><input name="poll_interval" placeholder="Use default, e.g. 30m" autocomplete="off"></label></div><label class="check-label"><input type="checkbox" name="discover_repositories"> Discover their repositories</label><label class="check-label"><input type="checkbox" name="authenticated_events"> Include authenticated events when accessible</label><label class="check-label"><input type="checkbox" name="auto_add_friends" checked> <span id="auto-add-friends-label">Also track less-popular friends (&lt;100 followers + following, depth 1)</span></label><button type="submit" class="button primary">Add person</button></form><form class="add-form" id="friend-settings-form"><div class="form-title">Friend scan limits</div><div class="form-row"><label>Max followers + following<input type="number" name="max_connections" min="1" max="10000" value="100" required></label><label>Scan depth<input type="number" name="max_depth" min="1" max="3" value="1" required></label></div><label>Max friend checks per run<input type="number" name="max_checks" min="1" max="500" value="40" required></label><button type="submit" class="button secondary">Save scan limits</button></form></article></div>
-          <article class="panel settings-panel"><div class="panel-heading"><div><div class="section-kicker">GENERAL</div><h2>Archive settings</h2><p class="panel-description">A GitHub token is optional and stays in the named environment variable. General settings are changed in the configuration file.</p></div></div><div class="settings-form" id="settings-form"><label>Token environment variable<input name="token_env" readonly></label><label>Default poll interval<input name="poll_interval" readonly></label><label>History and logs<input name="data_root" readonly></label><label>SQLite databases<input name="database_root" readonly></label></div></article>
+
+        <section class="page" id="page-targets" aria-labelledby="targets-title" hidden>
+          <div class="page-heading"><div><h1 id="targets-title">Targets</h1><p>Changes apply while the archiver is running</p></div></div>
+          <div class="columns uneven">
+            <article class="panel">
+              <div class="panel-heading"><h2>Repositories</h2><span class="count" id="repo-count">—</span></div>
+              <div id="configured-repos" class="target-list"><div class="state">Loading repositories…</div></div>
+              <div class="pagination"><span id="target-page-label">Page 1</span><div class="button-row"><button class="button subtle" type="button" id="target-prev" aria-label="Previous repositories page" disabled>Previous</button><button class="button subtle" type="button" id="target-next" aria-label="Next repositories page" disabled>Next</button></div></div>
+              <form class="add-form" id="repo-form"><h3>Add a repository</h3><div class="form-row"><label>Owner<input name="owner" required placeholder="octocat" autocomplete="off"></label><label>Repository<input name="name" required placeholder="Hello-World" autocomplete="off"></label></div><label>Poll interval, optional<input name="poll_interval" placeholder="Default, or a time like 15m" autocomplete="off"></label><button type="submit" class="button primary">Add repository</button></form>
+            </article>
+            <article class="panel">
+              <div class="panel-heading"><h2>People</h2><div class="button-row"><span class="count" id="user-count">—</span><button class="button secondary" type="button" id="check-all-friends">Check friends</button></div></div>
+              <div id="configured-users" class="target-list"><div class="state">Loading people…</div></div>
+              <div class="pagination" aria-label="People pagination"><span id="target-user-page-label">Page 1</span><div class="button-row"><button class="button subtle" type="button" id="target-user-prev" aria-label="Previous people page" disabled>Previous</button><button class="button subtle" type="button" id="target-user-next" aria-label="Next people page" disabled>Next</button></div></div>
+              <form class="add-form" id="user-form"><h3>Add a person</h3>
+                <div class="search-user"><label>Find a GitHub user<input id="user-search" placeholder="Search by username" autocomplete="off"></label><button class="button secondary" id="user-search-button" type="button">Search</button></div>
+                <div id="user-search-status" class="search-status" role="status" aria-live="polite"></div><div id="user-search-results" class="search-results"></div>
+                <div class="form-row"><label>GitHub username<input name="login" required placeholder="octocat" autocomplete="off"></label><label>Poll interval, optional<input name="poll_interval" placeholder="Default, or a time like 30m" autocomplete="off"></label></div>
+                <label class="check-label"><input type="checkbox" name="discover_repositories"> Discover their repositories</label>
+                <label class="check-label"><input type="checkbox" name="authenticated_events"> Include authenticated events when accessible</label>
+                <label class="check-label"><input type="checkbox" name="auto_add_friends" checked> <span id="auto-add-friends-label">Also track less-popular friends (under 100 followers + following, depth 1)</span></label>
+                <button type="submit" class="button primary">Add person</button></form>
+              <form class="add-form" id="friend-settings-form"><h3>Friend scan limits</h3><div class="form-row"><label>Max followers + following<input type="number" name="max_connections" min="1" max="10000" value="100" required></label><label>Scan depth<input type="number" name="max_depth" min="1" max="3" value="1" required></label></div><label>Max friend checks per run<input type="number" name="max_checks" min="1" max="500" value="40" required></label><button type="submit" class="button secondary">Save scan limits</button></form>
+            </article>
+          </div>
+          <article class="panel"><div class="panel-heading"><div><h2>Archive settings</h2><p class="panel-description">Set in the configuration file. A GitHub token is optional and stays in the named environment variable.</p></div></div><div class="settings-form" id="settings-form"><label>Token environment variable<input name="token_env" readonly></label><label>Default poll interval<input name="poll_interval" readonly></label><label>History and logs<input name="data_root" readonly></label><label>SQLite databases<input name="database_root" readonly></label></div></article>
         </section>
+
         <section class="page" id="page-repository" aria-labelledby="repository-title" hidden>
-          <button type="button" class="back-button" data-go="targets">‹ &nbsp; All targets</button>
-          <div class="page-heading repo-heading"><div><div class="eyebrow">ARCHIVE <span> / </span> REPOSITORY</div><h1 id="repository-title">Repository<span class="heading-period">.</span></h1><p>Explore the commits and files preserved in this local mirror.</p></div><div class="export-actions"><button class="button secondary" id="repo-bundle" type="button">Download Git bundle</button></div></div>
-          <article class="panel repo-changes">
-            <div class="panel-heading">
-              <div><h2>Branch and tag changes</h2><p class="panel-description">Open a recorded change to see its retained commits on the graph.</p></div>
-              <label>Show <select id="repo-change-kind"><option value="rewrites">Force-pushes and deletions</option><option value="force_push">Force-pushes</option><option value="delete">Deletions</option></select></label>
-            </div>
+          <button type="button" class="text-button back-button" data-go="targets"><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-left"/></svg>All targets</button>
+          <div class="page-heading"><h1 id="repository-title">Repository</h1><div class="button-row"><button class="button secondary" id="repo-statistics" type="button">Statistics</button><button class="button secondary" id="repo-bundle" type="button">Download Git bundle</button></div></div>
+          <article class="panel">
+            <div class="panel-heading"><div><h2>Branch and tag changes</h2><p class="panel-description">Open a change to see its retained commits on the graph</p></div>
+              <label class="inline-select"><span class="visually-hidden">Show</span><select id="repo-change-kind"><option value="rewrites">Force-pushes and deletions</option><option value="force_push">Force-pushes</option><option value="delete">Deletions</option></select></label></div>
             <div id="repo-change-list" class="repo-change-list"></div>
-            <div class="pagination" id="repo-change-pages" hidden><span id="repo-change-page-label">Page 1</span><div><button class="button subtle" type="button" id="repo-change-prev">Previous</button><button class="button subtle" type="button" id="repo-change-next">Next</button></div></div>
+            <div class="pagination" id="repo-change-pages" hidden><span id="repo-change-page-label">Page 1</span><div class="button-row"><button class="button subtle" type="button" id="repo-change-prev">Previous</button><button class="button subtle" type="button" id="repo-change-next">Next</button></div></div>
           </article>
-          <div class="repo-workspace"><article class="panel commit-panel">
-            <div class="panel-heading"><div><h2>History graph</h2><p id="history-view-label" class="panel-description">All archived commits</p></div><button class="button secondary" id="history-show-all" type="button" hidden>Show all history</button></div>
-            <div id="history-focus-tips" class="history-focus-tips"></div>
-            <div class="graph-note">Lines show commit ancestry and can continue onto later pages. Badges mark recorded force-pushes and deletions.</div>
-            <div class="graph-scroll"><div id="commit-list" class="commit-list"><div class="state">Loading commit history…</div></div></div>
-            <div class="pagination"><span id="history-page-label">Page 1</span><div><button class="button subtle" type="button" id="history-prev">Previous</button><button class="button subtle" type="button" id="history-next">Next</button></div></div>
-          </article>
-          <article class="panel source-panel"><div class="panel-heading source-heading"><div><div class="section-kicker">FILES AT COMMIT</div><h2 id="source-title">Select a commit</h2><p class="panel-description" id="source-description">Choose a commit to explore its archived files.</p></div><div class="export-actions"><button class="button secondary" id="snapshot-download" type="button" disabled>Download ZIP</button><button class="button secondary" id="commit-bundle-download" type="button" disabled>Download commit bundle</button></div></div><div id="source-breadcrumbs" class="source-breadcrumbs"></div><div id="source-content"><div class="state">Select a commit from the history graph.</div></div></article></div>
+          <div class="columns uneven repo-workspace">
+            <article class="panel commit-panel">
+              <div class="panel-heading"><div><h2>History graph</h2><p id="history-view-label" class="panel-description">All archived commits</p></div><button class="button secondary" id="history-show-all" type="button" hidden>Show all history</button></div>
+              <div id="history-focus-tips" class="history-focus-tips"></div>
+              <div class="graph-scroll"><div id="commit-list" class="commit-list"><div class="state">Loading commit history…</div></div></div>
+              <div class="pagination"><span id="history-page-label">Page 1</span><div class="button-row"><button class="button subtle" type="button" id="history-prev">Previous</button><button class="button subtle" type="button" id="history-next">Next</button></div></div>
+            </article>
+            <article class="panel source-panel">
+              <div class="panel-heading"><div><h2 id="source-title">Select a commit</h2><p class="panel-description" id="source-description">Its archived files open here</p></div><div class="button-row"><button class="button secondary" id="snapshot-download" type="button" disabled>Download ZIP</button><button class="button secondary" id="commit-bundle-download" type="button" disabled>Download commit bundle</button></div></div>
+              <div id="source-breadcrumbs" class="source-breadcrumbs"></div><div id="source-content"><div class="state">Select a commit from the history graph.</div></div>
+            </article>
+          </div>
+          <p class="footnote">Lines show commit ancestry and can continue onto later pages. Labels mark recorded force-pushes and deletions.</p>
         </section>
-        <footer class="footer"><span>GITHUB ARCHIVE <span class="footer-sep">/</span> YOUR ARCHIVE, YOUR CONTROL</span><span>Activity is subject to GitHub API availability.</span></footer>
       </div>
     </main>
   </div>
-  <dialog id="event-dialog"><div class="dialog-header"><div><div class="section-kicker">EVENT DETAILS</div><h2 id="dialog-title">Activity event</h2></div><button class="icon-button" id="close-dialog" aria-label="Close event details" type="button">×</button></div><div id="dialog-meta" class="dialog-meta"></div><button id="event-repository" class="button secondary" type="button" hidden>Open repository</button><div id="event-state" class="event-state" role="status" aria-live="polite" hidden></div><pre id="dialog-raw"></pre></dialog>
-  <dialog id="edit-dialog"><div class="dialog-header"><div><div class="section-kicker">EDIT TARGET</div><h2 id="edit-title">Target settings</h2></div><button class="icon-button" id="close-edit" aria-label="Close target settings" type="button">×</button></div><form id="edit-form" class="edit-form"><label>Poll interval <span class="optional">leave blank to use default</span><input name="poll_interval" placeholder="e.g. 15m" autocomplete="off"></label><div id="edit-user-options"><label class="check-label"><input type="checkbox" name="discover_repositories"> Discover their repositories</label><label class="check-label"><input type="checkbox" name="authenticated_events"> Include authenticated events when accessible</label></div><div class="dialog-actions"><button type="button" class="button secondary" id="cancel-edit">Cancel</button><button type="submit" class="button primary">Save changes</button></div></form></dialog>
+  <dialog id="event-dialog" aria-labelledby="dialog-title"><div class="dialog-header"><h2 id="dialog-title">Activity event</h2><button class="icon-button" id="close-dialog" aria-label="Close event details" type="button"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg></button></div><div id="dialog-meta" class="dialog-meta"></div><button id="event-repository" class="button secondary" type="button" hidden>Open repository</button><div id="event-state" class="event-state" role="status" aria-live="polite" hidden></div><pre id="dialog-raw"></pre></dialog>
+  <dialog id="edit-dialog" aria-labelledby="edit-title"><div class="dialog-header"><h2 id="edit-title">Target settings</h2><button class="icon-button" id="close-edit" aria-label="Close target settings" type="button"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg></button></div><form id="edit-form" class="edit-form"><label>Poll interval, blank for the default<input name="poll_interval" placeholder="15m" autocomplete="off"></label><div id="edit-user-options"><label class="check-label"><input type="checkbox" name="discover_repositories"> Discover their repositories</label><label class="check-label"><input type="checkbox" name="authenticated_events"> Include authenticated events when accessible</label></div><div class="button-row dialog-actions"><button type="button" class="button secondary" id="cancel-edit">Cancel</button><button type="submit" class="button primary">Save changes</button></div></form></dialog>
 </body>
 </html>

@@ -27,6 +27,7 @@ go version
 git --version
 go test -mod=readonly ./...
 node --check internal/panel/web/app.js
+node --check internal/panel/web/statistics.js
 ```
 
 Use `gofmt -w` on changed Go files. Run just the affected package while

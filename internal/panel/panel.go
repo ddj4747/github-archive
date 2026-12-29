@@ -34,6 +34,12 @@ type Server struct {
 	reports          [3]*sql.DB
 	exports          *sql.DB
 	searchDB         *sql.DB
+	identityDB       *sql.DB
+	identityIndex    *store.CommitUserIndex
+	identityOnce     sync.Once
+	identityReady    chan struct{}
+	identityBuild    sync.WaitGroup
+	background       context.Context
 	credentialDB     *sql.DB
 	mu               sync.Mutex
 	handler          http.Handler
@@ -43,6 +49,7 @@ type Server struct {
 	refIndexDone     chan struct{}
 	friendsDone      chan struct{}
 	statCache        statisticsCache
+	activity         *activityIndex
 }
 
 type repository struct {
@@ -127,7 +134,7 @@ func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) 
 	p.root = c.DataRoot
 	// Configure each physical connection, including replacements after a
 	// cancellation. Keep navigation independent of exports and searches.
-	for _, handle := range []**sql.DB{&p.db, &p.identities, &p.exports, &p.searchDB, &p.reports[0], &p.reports[1], &p.reports[2]} {
+	for _, handle := range []**sql.DB{&p.db, &p.identities, &p.exports, &p.searchDB, &p.identityDB, &p.reports[0], &p.reports[1], &p.reports[2]} {
 		options := "?_busy_timeout=5000&_pragma=cache_size(-16384)"
 
 		if handle != &p.db {
@@ -174,6 +181,7 @@ func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) 
 	mux.HandleFunc("/api/repository/snapshot", p.repositorySnapshot)
 	mux.HandleFunc("/api/stats", p.stats)
 	mux.HandleFunc("/api/statistics", p.statistics)
+	mux.HandleFunc("/api/activity-calendar", p.calendar)
 	mux.HandleFunc("/api/workers", p.workers)
 	mux.HandleFunc("/api/export/events", p.exportEvents)
 	mux.HandleFunc("/api/export/refs", p.exportRefs)
@@ -182,6 +190,8 @@ func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) 
 	mux.Handle("/", http.FileServer(http.FS(files)))
 	p.handler = p.guard(mux)
 	ctx, cancel := context.WithCancel(context.Background())
+	p.activity = newActivityIndex()
+	p.background, p.identityIndex, p.identityReady = ctx, store.NewCommitUserIndex(), make(chan struct{})
 	p.stopRefIndex, p.refIndexDone, p.friendsDone = cancel, make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(p.refIndexDone)
@@ -210,9 +220,11 @@ func (p *Server) Close() error {
 		p.stopRefIndex()
 		<-p.refIndexDone
 		<-p.friendsDone
+		p.identityBuild.Wait()
+		p.activity.loading.Wait()
 	}
 	var err error
-	for _, db := range []*sql.DB{p.db, p.identities, p.exports, p.searchDB, p.credentialDB, p.reports[0], p.reports[1], p.reports[2]} {
+	for _, db := range []*sql.DB{p.db, p.identities, p.exports, p.searchDB, p.identityDB, p.credentialDB, p.reports[0], p.reports[1], p.reports[2]} {
 		if db != nil {
 			err = errors.Join(err, db.Close())
 		}

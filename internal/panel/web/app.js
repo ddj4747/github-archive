@@ -17,6 +17,11 @@ function node(tag, className, value) {
   if (value !== undefined) element.textContent = String(value);
   return element;
 }
+function icon(name, className = "") {
+  const element = svgNode("svg", { class: "icon" + (className ? " " + className : ""), "aria-hidden": "true" });
+  element.append(svgNode("use", { href: "/icons.svg#" + name }));
+  return element;
+}
 function clear(element) { element.replaceChildren(); }
 function text(selector, value) { $(selector).textContent = String(value); }
 function showState(container, message, error = false) {
@@ -102,7 +107,7 @@ function restoreListFocus(container, saved) {
 function setupTargetControls() {
   const repoFilters = node("form", "target-filters"); repoFilters.id = "target-filters"; repoFilters.setAttribute("role", "search");
   const repoLabel = node("label", "", "Search repositories"), repoInput = node("input");
-  repoInput.name = "q"; repoInput.placeholder = "Owner or repository name"; repoInput.autocomplete = "off"; repoLabel.append(repoInput);
+  repoInput.name = "q"; repoInput.placeholder = "Owner or name"; repoInput.autocomplete = "off"; repoLabel.append(repoInput);
   const statusLabel = node("label", "", "Monitoring status"), status = node("select"); status.name = "status";
   for (const [value, label] of [["", "All statuses"], ["configured", "Configured"], ["discovered", "Discovered"], ["paused", "Paused"], ["archived", "Archive only"]]) {
     const option = node("option", "", label); option.value = value; status.append(option);
@@ -127,29 +132,27 @@ function setupTargetControls() {
 }
 
 function setupRecentRefs() {
-  const section = node("article", "panel recent-refs"), heading = node("div", "panel-heading");
-  const description = node("div"); description.append(node("div", "section-kicker", "OBSERVED IN LOCAL MIRRORS"), node("h2", "", "Git ref changes"), node("p", "panel-description", "Changes detected by the archiver can appear here before GitHub publishes an activity event."));
-  heading.append(description);
-  const note = node("div", "panel-foot"); note.id = "recent-refs-note";
+  const section = node("article", "panel recent-refs"), heading = node("div", "panel-heading"), description = node("div");
+  const note = node("p", "panel-description"); note.id = "recent-refs-note";
+  description.append(node("h2", "", "Latest ref changes"), note); heading.append(description);
   const list = node("div", "ref-list"); list.id = "recent-refs-list";
-  section.append(heading, list, note); $("#event-filter").closest(".panel").before(section);
+  section.append(heading, list); $("#event-filter").closest(".panel").before(section);
 }
 
 function eventRow(event) {
   const row = node("div", "activity-row");
   row.dataset.rowKey = JSON.stringify([event.scope, event.event_id]);
-  const icon = node("div", "activity-icon", "◷"); icon.setAttribute("aria-hidden", "true");
-  const body = node("div", "activity-body");
+  const body = node("div");
   const title = node("button", "event-open row-title", eventName(event.event_type)); title.type = "button";
   title.setAttribute("aria-label", "View " + eventName(event.event_type) + " event " + (event.event_id || ""));
   title.addEventListener("click", () => openEvent(event));
   const detail = node("div", "row-subtitle");
-  if (event.login) detail.append(document.createTextNode(event.login + " · "));
+  if (event.login) detail.append(document.createTextNode(event.login + " in "));
   if (event.repo_owner && event.repo_name) detail.append(repoLink({ owner: event.repo_owner, name: event.repo_name }));
   else detail.append(document.createTextNode(event.scope || "GitHub"));
-  if (event.event_id) detail.append(document.createTextNode(" · #" + event.event_id));
+  if (event.event_id) title.title = "Event " + event.event_id;
   body.append(title, detail);
-  row.append(icon, body, node("time", "row-time", compactTime(event.at)));
+  row.append(body, node("time", "row-time", compactTime(event.at)));
   return row;
 }
 function openEvent(event) {
@@ -158,7 +161,7 @@ function openEvent(event) {
   const requestID = state.eventStateRequest = (state.eventStateRequest || 0) + 1;
   text("#dialog-title", eventName(event.event_type));
   const meta = $("#dialog-meta");
-  meta.textContent = [event.scope, event.event_id ? "Event " + event.event_id : "", compactTime(event.at)].filter(Boolean).join("  ·  ");
+  meta.textContent = [event.scope, event.event_id ? "Event " + event.event_id : "", compactTime(event.at)].filter(Boolean).join(", ");
   $("#event-repository").hidden = true;
   text("#dialog-raw", "Loading event…");
   const key = query({ scope: event.scope, event_id: event.event_id });
@@ -188,7 +191,7 @@ function renderEventBody(event) {
   link.onclick = null;
   if (validRepo) {
     const [owner, name] = repoName.split("/");
-    link.textContent = "Open repository · " + repoName;
+    link.textContent = "Open " + repoName;
     link.onclick = () => {
       $("#event-dialog").close();
       openRepository({ owner, name });
@@ -206,15 +209,29 @@ function renderEvents(container, items, empty) {
   container.dataset.renderKey = key;
   restoreListFocus(container, focus);
 }
+// A tip that history lost is struck through. The button copies the full ID.
+function shaLabel(sha, lost, missing) {
+  if (!sha) return node("span", "sha none", missing);
+  const button = node("button", "sha" + (lost ? " lost" : ""), sha.slice(0, 10));
+  button.type = "button"; button.title = sha + "\nClick to copy";
+  button.setAttribute("aria-label", "Copy commit " + sha + (lost ? ", no longer on this ref" : ""));
+  button.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(sha); button.textContent = "Copied"; } catch (_) { button.textContent = sha; }
+    setTimeout(() => { button.textContent = sha.slice(0, 10); }, 1500);
+  });
+  return button;
+}
+function shaChange(ref) {
+  const change = node("span", "sha-change");
+  change.append(shaLabel(ref.old_sha, ref.kind === "force_push" || ref.kind === "delete", "new"), icon("arrow-right"), shaLabel(ref.new_sha, false, "deleted"));
+  return change;
+}
+const refKinds = { create: "Created", fast_forward: "Fast-forward", force_push: "Force-push", delete: "Deleted" };
 function refRow(ref) {
   const row = node("div", "ref-row");
   row.dataset.rowKey = JSON.stringify([ref.owner, ref.name, ref.ref_name, ref.old_sha, ref.new_sha]);
-  const icon = node("div", "activity-icon", "⑂"); icon.setAttribute("aria-hidden", "true");
-  const body = node("div", "ref-body");
-  body.append(repoLink(ref), node("div", "row-subtitle", ref.ref_name || "Unknown ref"));
-  const shas = node("div", "sha");
-  shas.append(document.createTextNode(ref.old_sha || "∅"), node("span", "sha-sep", "→"), document.createTextNode(ref.new_sha || "∅"));
-  body.append(shas);
+  const main = node("div", "ref-main"), detail = node("div", "ref-detail"), time = node("time", "row-time");
+  main.append(repoLink(ref), node("span", "ref-name", String(ref.ref_name || "Unknown ref").replace(/^refs\/(heads|tags)\//, (_, type) => type === "tags" ? "tag " : "")));
   const actions = node("div", "ref-state-actions");
   const output = node("div", "archived-state-result");
   let stateRequest = 0;
@@ -228,17 +245,15 @@ function refRow(ref) {
       if (id === stateRequest) renderArchivedState(output, result);
     } catch (error) { if (id === stateRequest) output.textContent = "Could not check archived state: " + friendlyError(error); }
   };
-  actions.append(action("Before", () => check("before")), action("After", () => check("after")));
-  body.append(actions, output);
-  const source = { observation: "Observed", github_push: "GitHub push", tip_commit: "Tip commit date" }[ref.time_source];
-  if (source && ref.timeline_at) {
-    const date = node("time", "row-subtitle", source + " · " + compactTime(ref.timeline_at));
-    date.dateTime = ref.timeline_at;
-    body.append(date);
-  } else if (Object.hasOwn(ref, "detected_at")) {
-    body.append(node("div", "row-subtitle", "Change date unavailable"));
-  }
-  row.append(icon, body, node("span", "kind " + (["force_push", "delete"].includes(ref.kind) ? ref.kind : ""), String(ref.kind || "change").replaceAll("_", " ")));
+  actions.append(action("Files before", () => check("before")), action("Files after", () => check("after")));
+  detail.append(shaChange(ref), actions);
+  const source = { observation: "Seen by the archiver", github_push: "Date of the GitHub push", tip_commit: "Date of the tip commit" }[ref.time_source];
+  if (ref.timeline_at) {
+    time.textContent = (ref.time_source === "tip_commit" ? "Tip from " : "") + compactTime(ref.timeline_at);
+    time.dateTime = ref.timeline_at;
+    if (source) time.title = source;
+  } else time.textContent = "Undated";
+  row.append(node("span", "kind " + (["force_push", "delete"].includes(ref.kind) ? ref.kind : ""), refKinds[ref.kind] || String(ref.kind || "change").replaceAll("_", " ")), main, time, detail, output);
   return row;
 }
 function repoLink(repo) {
@@ -247,15 +262,15 @@ function repoLink(repo) {
   repoButton.addEventListener("click", () => openRepository(repo));
   return repoButton;
 }
+const targetStatus = { configured: "Configured", discovered: "Discovered", paused: "Paused", archived: "Archive only" };
 function repoRow(repo, options = {}) {
   const row = node("div", "target-row");
   row.dataset.rowKey = JSON.stringify([repo.owner, repo.name]);
-  const icon = node("div", "target-icon", "▣"); icon.setAttribute("aria-hidden", "true");
-  const body = node("div", "target-body");
+  const body = node("div");
   body.append(repoLink(repo));
-  const subtitle = [options.source, options.inactive ? "Not monitored · archive retained" : options.excluded ? (options.manual ? "Auto-monitoring paused · configured target active" : "Auto-monitoring paused · archive retained") : "", repo.last_synced ? "Last successful sync " + compactTime(repo.last_synced) : "", repo.last_polled ? "Last attempt " + compactTime(repo.last_polled) : ""].filter(Boolean).join(" · ");
+  const subtitle = [options.source, options.inactive ? "not monitored, archive kept" : options.excluded ? (options.manual ? "auto-monitoring paused, configured target active" : "auto-monitoring paused, archive kept") : "", repo.last_synced ? "synced " + compactTime(repo.last_synced) : "", repo.last_polled ? "last attempt " + compactTime(repo.last_polled) : ""].filter(Boolean).join(", ");
   body.append(node("div", "row-subtitle", subtitle || "Repository mirror"));
-  row.append(icon, body);
+  row.append(body);
   if (options.actions) {
     const actions = node("div", "target-actions");
     actions.append(action("View log", () => viewLog({ owner: repo.owner, name: repo.name }, targetName(repo.owner, repo.name))));
@@ -313,10 +328,10 @@ function pageButton(prefix, offset, more, size = pageSize) {
 async function loadStats(quiet = false) {
   try {
     const result = await request("/api/stats");
-    text("#stat-events", number(result.events)); text("#nav-events", number(result.events));
+    text("#stat-events", number(result.events));
     text("#stat-refs", number(result.refs)); text("#stat-repos", number(result.repositories)); text("#stat-users", number(result.users));
     const label = $("#worker-label"), dot = $("#worker-dot");
-    const detail = node("small", "", result.worker_running ? "Collecting configured targets" : "Start the archiver to collect activity");
+    const detail = node("small", "", result.worker_running ? "Collecting configured targets" : "Nothing new is being collected");
     label.replaceChildren(document.createTextNode(result.worker_running ? "Archiver running" : "Archiver stopped"), detail);
     dot.classList.toggle("offline", !result.worker_running);
     $("#worker-guidance").hidden = Boolean(result.worker_running);
@@ -334,15 +349,16 @@ async function loadOverview(quiet = false) {
   const activity = $("#recent-activity");
   if (!quiet) showState(activity, "Loading activity…");
   const stats = loadStats(quiet);
-  const recent = pageRequest("/api/events?" + query({ summary: 1, limit: 6, offset: 0 })).then(result => { if (requestID !== state.overviewRequest) return false; renderEvents(activity, result.items, "No activity recorded yet. Events will appear here as targets are polled."); return true; })
+  loadCalendar();
+  const recent = pageRequest("/api/events?" + query({ summary: 1, limit: 6, offset: 0 })).then(result => { if (requestID !== state.overviewRequest) return true; renderEvents(activity, result.items, "No activity recorded yet. Events will appear here as targets are polled."); return true; })
     .catch(error => { if (requestID === state.overviewRequest && !quiet) showState(activity, "Could not load activity: " + friendlyError(error), true); return false; });
   const targets = pageRequest("/api/targets?limit=6&offset=0").then(result => {
-    if (requestID !== state.overviewRequest) return false;
+    if (requestID !== state.overviewRequest) return true;
     const container = $("#overview-repos"), repos = asArray(result.repositories), key = JSON.stringify(repos), focus = captureListFocus(container);
     if (container.dataset.renderKey === key) return true;
     clear(container);
     if (!repos.length) showState(container, "No repositories yet. Add a target to get started.");
-    else { for (const repo of repos) container.append(repoRow(repo, { source: repo.status || repo.source })); container.dataset.renderKey = key; restoreListFocus(container, focus); }
+    else { for (const repo of repos) container.append(repoRow(repo, { source: targetStatus[repo.status] || repo.status || repo.source })); container.dataset.renderKey = key; restoreListFocus(container, focus); }
     return true;
   }).catch(error => { if (requestID === state.overviewRequest && !quiet) showState($("#overview-repos"), "Could not load targets: " + friendlyError(error), true); return false; });
   const results = await Promise.all([stats, recent, targets]);
@@ -354,10 +370,10 @@ async function loadEvents(quiet = false) {
   const list = $("#event-list"); if (!quiet) showState(list, "Loading events…");
   try {
     const result = await pageRequest("/api/events?" + query({ ...state.eventFilters, summary: 1, limit: pageSize, offset: state.eventOffset }));
-    if (requestID !== state.eventRequest) return false;
+    if (requestID !== state.eventRequest) return true;
     renderEvents(list, result.items, "No events match these filters.");
     state.eventMore = Boolean(result.has_more);
-  } catch (error) { if (requestID !== state.eventRequest) return false; if (!quiet) { state.eventMore = false; showState(list, "Could not load events: " + friendlyError(error), true); } return false; }
+  } catch (error) { if (requestID !== state.eventRequest) return true; if (!quiet) { state.eventMore = false; showState(list, "Could not load events: " + friendlyError(error), true); } return false; }
   pageButton("event", state.eventOffset, state.eventMore);
   return true;
 }
@@ -365,17 +381,17 @@ async function loadRecentRefs(quiet = false) {
   const requestID = state.recentRefsRequest = (state.recentRefsRequest || 0) + 1;
   const list = $("#recent-refs-list"), note = $("#recent-refs-note"), f = state.eventFilters;
   if ((f.type && f.type !== "PushEvent") || f.login) {
-    showState(list, "Ref observations do not have a GitHub actor or event type and are hidden for these filters.");
-    note.textContent = "Clear the event type and actor filters to see recent ref changes.";
+    showState(list, "Ref changes have no GitHub actor or event type, so these filters hide them.");
+    note.textContent = "Clear the event type and actor filters to see them";
     return true;
   }
-  note.textContent = "Date filters use the date shown on each row. Event text and scope apply only to GitHub events below.";
+  note.textContent = "Seen in local mirrors, often before GitHub publishes an event";
   if (!quiet) showState(list, "Loading recent ref changes…");
   try {
     const result = await pageRequest("/api/recent-ref-changes?" + query({
       repo_owner: f.repo_owner, repo_name: f.repo_name, from: f.from, before: f.before, sort: f.sort, limit: 6, offset: 0
     }));
-    if (requestID !== state.recentRefsRequest) return false;
+    if (requestID !== state.recentRefsRequest) return true;
     const key = JSON.stringify(result.items), focus = captureListFocus(list);
     if (list.dataset.renderKey === key) return true;
     clear(list);
@@ -383,14 +399,14 @@ async function loadRecentRefs(quiet = false) {
     if (!items.length) showState(list, "No matching ref observations yet.");
     else { for (const ref of items) list.append(refRow({ ...ref, detected_at: ref.detected_at || "" })); list.dataset.renderKey = key; restoreListFocus(list, focus); }
     return true;
-  } catch (error) { if (requestID !== state.recentRefsRequest) return false; if (!quiet) showState(list, "Could not load recent ref observations: " + friendlyError(error), true); return false; }
+  } catch (error) { if (requestID !== state.recentRefsRequest) return true; if (!quiet) showState(list, "Could not load recent ref observations: " + friendlyError(error), true); return false; }
 }
 async function loadRefs(quiet = false) {
   const requestID = state.refRequest = (state.refRequest || 0) + 1;
   const list = $("#ref-list"); if (!quiet) showState(list, "Loading ref changes…");
   try {
     const result = await pageRequest("/api/refs?" + query({ ...state.refFilters, limit: pageSize, offset: state.refOffset }));
-    if (requestID !== state.refRequest) return false;
+    if (requestID !== state.refRequest) return true;
     const key = JSON.stringify(result.items), focus = captureListFocus(list);
     if (list.dataset.renderKey !== key) {
       clear(list);
@@ -404,72 +420,127 @@ async function loadRefs(quiet = false) {
       else { for (const ref of result.items) list.append(refRow(ref)); list.dataset.renderKey = key; restoreListFocus(list, focus); }
     }
     state.refMore = Boolean(result.has_more);
-  } catch (error) { if (requestID !== state.refRequest) return false; if (!quiet) { state.refMore = false; showState(list, "Could not load ref changes: " + friendlyError(error), true); } return false; }
+  } catch (error) { if (requestID !== state.refRequest) return true; if (!quiet) { state.refMore = false; showState(list, "Could not load ref changes: " + friendlyError(error), true); } return false; }
   pageButton("ref", state.refOffset, state.refMore);
   return true;
 }
 function commitUserRow(user) {
   const details = node("details", "commit-user");
   details.dataset.userKey = String(user.id || JSON.stringify([user.kind, user.login, user.name]));
-  const summary = node("summary"), title = node("span", "row-title", user.login || user.name || asArray(user.names)[0] || "Unnamed identity");
-  const emails = asArray(user.emails), pusher = user.kind === "pusher";
-  summary.append(title, node("span", "kind", pusher ? "GitHub pusher" : "Git identity"),
-    node("span", "row-subtitle", number(emails.length) + " emails · " + number(user.commits) + " commits · " + number(asArray(user.repositories).length) + " repositories"));
-  details.append(summary);
-  details.append(node("p", "row-subtitle", pusher ?
-    "Emails observed in commits this account pushed — not verified email ownership. Dates refer to archived pushes." :
-    "Unverified author/committer identity. Entries are grouped by exact email, not by display name. Dates come from commits or archived event evidence."));
-  const names = asArray(user.names);
-  if (names.length) details.append(node("p", "row-subtitle", "Recorded names: " + names.join(" · ")));
-  if (!pusher && !emails.length) details.append(node("p", "row-subtitle",
-    "Name-only evidence: matching names can represent unrelated people."));
-  const sourceNames = { git: "local Git metadata", event: "archived event metadata", push: "archived push" };
-  const sources = asArray(user.sources);
-  if (sources.length) details.append(node("p", "row-subtitle", "Evidence: " + sources.map(source => sourceNames[source] || source).join(" · ")));
-  if (user.first_seen || user.last_seen) details.append(node("p", "row-subtitle",
-    "First: " + compactTime(user.first_seen) + " · Last: " + compactTime(user.last_seen)));
-  const list = node("ul", "commit-user-emails");
-  for (const email of emails) {
-    const row = node("li"), address = node("code", "", email.email || "(No email recorded)");
-    row.append(address, node("div", "row-subtitle", [
-      asArray(email.roles).join(" / "), asArray(email.names).join(" · "), number(email.commits) + " commits"
-    ].filter(Boolean).join(" · ")));
-    if (email.first_seen || email.last_seen) row.append(node("div", "row-subtitle",
-      "First recorded: " + compactTime(email.first_seen) + " · Last recorded: " + compactTime(email.last_seen)));
-    list.append(row);
+  const summary = node("summary"), who = node("div", "user-who");
+  const emails = asArray(user.emails), names = asArray(user.names), matched = asArray(user.matched), pusher = user.kind === "pusher";
+  const name = user.login || user.name || names[0] || "Unnamed identity";
+  who.append(node("div", "row-title", name), node("div", "row-subtitle", pusher ? "GitHub pusher" : "Git identity"));
+  // Show what the search found, or the first email when browsing.
+  const shown = matched.length ? matched.join(", ") : emails[0]?.email || names.find(value => value !== name) || "";
+  const match = node("div", "user-match" + (shown.includes("@") || shown.includes("/") ? " mono" : ""), shown); match.title = shown;
+  summary.append(icon("chevron-right"), who, match);
+  for (const [count, unit] of [[emails.length, "emails"], [user.commits, "commits"], [asArray(user.repositories).length, "repositories"]]) {
+    const cell = node("div", "user-number", number(count)); cell.dataset.unit = unit; summary.append(cell);
   }
-  if (emails.length) details.append(list);
-  else details.append(node("p", "row-subtitle", "No email was recorded in the available metadata. Missing local objects may become available after a later fetch."));
-  const repos = node("div", "commit-user-repos");
+  details.append(summary);
+  // Fill in the record when it is opened; most rows never are.
+  details.addEventListener("toggle", () => { if (details.open && details.childElementCount === 1) details.append(commitUserBody(user, pusher, emails, names)); });
+  return details;
+}
+function commitUserBody(user, pusher, emails, names) {
+  const body = node("div", "user-body");
+  const sourceNames = { git: "local Git metadata", event: "archived event metadata", push: "archived pushes" };
+  const facts = [];
+  if (user.first_seen || user.last_seen) facts.push((pusher ? "Pushed" : "Committed") + " between " + compactTime(user.first_seen) + " and " + compactTime(user.last_seen));
+  const sources = asArray(user.sources);
+  if (sources.length) facts.push("Known from " + sources.map(source => sourceNames[source] || source).join(", "));
+  if (names.length) facts.push("Recorded names: " + names.join(", "));
+  if (!pusher && !emails.length) facts.push("No email recorded. People with the same name are listed together here.");
+  for (const fact of facts) body.append(node("p", "row-subtitle", fact));
+  if (emails.length) {
+    const list = node("ul", "user-emails");
+    for (const email of emails) {
+      const row = node("li");
+      row.append(node("code", "", email.email || "(No email recorded)"), node("span", "bar-value", counted(email.commits, "commits")),
+        node("div", "row-subtitle", [asArray(email.names).join(", "), asArray(email.roles).join(" and "), email.first_seen ? compactTime(email.first_seen) + " to " + compactTime(email.last_seen) : ""].filter(Boolean).join(". ")));
+      list.append(row);
+    }
+    body.append(list);
+  }
+  const repos = node("div", "user-repos");
   for (const repo of asArray(user.repositories)) {
     const [owner, name, extra] = String(repo).split("/");
     if (owner && name && !extra) repos.append(repoLink({ owner, name }));
   }
-  details.append(repos);
-  return details;
+  if (repos.childElementCount) body.append(node("h3", "", "Repositories"), repos);
+  return body;
+}
+function commitUserHash() {
+  const values = query(state.commitUserFilters);
+  return "#commit-users" + (values ? "?" + values : "");
+}
+function renderDomains(domains) {
+  const container = $("#commit-user-domains"), items = asArray(domains);
+  if (!items.length) return;
+  const key = JSON.stringify([items, state.commitUserFilters.q]);
+  if (container.dataset.renderKey === key) return;
+  container.dataset.renderKey = key; container.hidden = false;
+  const focused = container.contains(document.activeElement) ? document.activeElement.dataset.domain : "";
+  container.replaceChildren(...items.map(item => {
+    const button = node("button", "", item.domain), pattern = "*@" + item.domain, active = state.commitUserFilters.q === pattern;
+    button.type = "button"; button.dataset.domain = item.domain; button.setAttribute("aria-pressed", String(active));
+    button.append(node("span", "", number(item.users)));
+    button.addEventListener("click", () => {
+      const form = $("#commit-user-filter").elements;
+      form.q.value = active ? "" : pattern;
+      if (form.field.value !== "email") form.field.value = "";
+      applyCommitUserFilters();
+    });
+    return button;
+  }));
+  if (focused) $$("button", container).find(button => button.dataset.domain === focused)?.focus({ preventScroll: true });
+}
+function emptyCommitUsers(list) {
+  const { q, field, kind } = state.commitUserFilters;
+  showState(list, q ? "No one matches “" + q + "”." : "No commit users recorded yet. They appear as the collector indexes history.");
+  if (!q) return;
+  const box = $(".state", list), form = $("#commit-user-filter").elements;
+  const retry = (label, change) => { const button = action(label, () => { change(); applyCommitUserFilters(); }); button.className = "text-button"; box.append(node("br"), button); };
+  if (field || kind) retry("Search everyone and every field", () => { form.field.value = ""; form.kind.value = ""; });
+  else if (!q.includes("/")) retry("Search repositories instead", () => { form.field.value = "repository"; });
 }
 async function loadCommitUsers(quiet = false) {
   if (quiet && state.commitUserTyping) return true;
-  const serial = ++state.commitUserRequest, offset = state.commitUserOffset, list = $("#commit-user-list");
-  list.setAttribute("aria-busy", "true");
+  const serial = ++state.commitUserRequest, offset = state.commitUserOffset, list = $("#commit-user-list"), status = $("#commit-user-status");
+  clearTimeout(state.commitUserRetry);
   if (!quiet) {
-    // Retain the cards during a refresh so expanded rows and keyboard focus survive.
+    history.replaceState(null, "", commitUserHash());
+    list.setAttribute("aria-busy", "true");
+    status.classList.remove("error");
+    // Keep the rows while loading, dimmed, so expanded rows and focus survive.
     if (!list.dataset.renderKey) showState(list, "Loading commit users…");
+    else status.textContent = state.commitUserFilters.q ? "Searching…" : "Loading…";
     $("#commit-user-prev").disabled = true;
     $("#commit-user-next").disabled = true;
   }
   try {
     const result = await pageRequest("/api/commit-users?" + query({ ...state.commitUserFilters, limit: pageSize, offset }));
-    if (serial !== state.commitUserRequest || state.route !== "commit-users") return false;
-    const queue = result.queue || {}, items = asArray(result.items), key = JSON.stringify(items);
-    text("#commit-user-status", number(result.indexed_commits) + " commits indexed · " +
-      number(queue.pending) + " repositories queued · " + number(queue.running) + " running · " +
-      number(queue.failed) + " failed / awaiting retry");
+    if (serial !== state.commitUserRequest || state.route !== "commit-users") return true;
+    if (result.search_building) {
+      const progress = Math.floor(100 * (result.search_progress || 0));
+      showState(list, "Preparing search, " + progress + "% done. This happens once after the panel starts.");
+      list.setAttribute("aria-busy", "false");
+      text("#commit-user-status", "Preparing search");
+      state.commitUserRetry = setTimeout(() => { if (state.route === "commit-users") loadCommitUsers(true); }, 2000);
+      return true;
+    }
+    const queue = result.queue || {}, items = asArray(result.items), key = JSON.stringify([items, state.commitUserFilters]);
+    const waiting = (queue.pending || 0) + (queue.running || 0);
+    status.classList.remove("error");
+    status.textContent = [number(result.total) + (state.commitUserFilters.q ? " found" : " users and identities"), number(result.indexed_commits) + " commits indexed",
+      waiting ? number(waiting) + " repositories still to index" : "", queue.failed ? number(queue.failed) + " will be retried" : ""].filter(Boolean).join(", ");
+    renderDomains(result.domains);
     if (list.dataset.renderKey !== key) {
       const expanded = new Set($$("details[open]", list).map(el => el.dataset.userKey));
       const active = document.activeElement?.closest("#commit-user-list summary")?.parentElement?.dataset.userKey;
       clear(list);
-      if (!items.length) showState(list, "No commit users match. Background workers will backfill retained history while the collector is running.");
+      if (!items.length) emptyCommitUsers(list);
       for (const user of items) {
         const row = commitUserRow(user);
         row.open = expanded.has(row.dataset.userKey);
@@ -481,7 +552,7 @@ async function loadCommitUsers(quiet = false) {
         if (replacement) $("summary", replacement).focus({ preventScroll: true });
       }
     }
-    text("#commit-user-page-label", "Page " + (Math.floor(offset / pageSize) + 1) + " · " + number(result.total) + " users / identities");
+    text("#commit-user-page-label", "Page " + (Math.floor(offset / pageSize) + 1) + " of " + number(Math.max(1, Math.ceil(result.total / pageSize))));
     state.commitUserMore = offset + items.length < result.total;
     $("#commit-user-prev").disabled = offset <= 0;
     $("#commit-user-next").disabled = !state.commitUserMore;
@@ -489,7 +560,8 @@ async function loadCommitUsers(quiet = false) {
     return true;
   } catch (error) {
     if (serial === state.commitUserRequest && state.route === "commit-users") {
-      text("#commit-user-status", "Could not update commit users: " + friendlyError(error));
+      status.classList.add("error");
+      status.textContent = "Could not update commit users: " + friendlyError(error);
       if (!quiet) showState(list, "Could not load commit users: " + friendlyError(error), true);
       $("#commit-user-prev").disabled = offset <= 0;
       $("#commit-user-next").disabled = true;
@@ -500,7 +572,7 @@ async function loadCommitUsers(quiet = false) {
   }
 }
 function appendCredentialSource(details, finding) {
-  const label = node("p", "row-subtitle", "Full source line · " + finding.path + ":" + finding.line);
+  const label = node("p", "row-subtitle", "Source line in " + finding.path + ":" + finding.line);
   const code = node("pre", "credential-value credential-source");
   const status = node("p", "row-subtitle");
   status.setAttribute("aria-live", "polite");
@@ -547,17 +619,17 @@ async function loadCredentials(quiet = false) {
   if (!quiet) showState(list, "Loading findings…");
   try {
     const result = await pageRequest("/api/credentials?" + query({ ...state.credentialFilters, grouped: 1, limit: pageSize, offset }));
-    if (serial !== state.credentialRequest || state.route !== "credentials") return false;
+    if (serial !== state.credentialRequest || state.route !== "credentials") return true;
     const queue = result.queue || {};
     const engineLabel = result.engine !== undefined && !String(result.engine).startsWith("betterleaks")
-      ? "Legacy results — awaiting Betterleaks" : "Betterleaks";
-    let scannerStatus = engineLabel + " · " + number(result.scanned_commits) + " commits scanned · " +
-      number(queue.pending) + " repositories queued · " + number(queue.running) + " running · " +
-      number(queue.failed) + " failed / awaiting retry · " + number(result.suppressed || 0) +
-      (state.credentialFilters.include_suppressed ? " filtered / superseded candidates" : " filtered / superseded candidates hidden");
-    if (result.rescan_pending) scannerStatus += " · full rescan in progress (run " + number(result.rescan_epoch) + ")";
-    if (result.scanner_unavailable > 0) scannerStatus += " · Betterleaks is unavailable to the collector. Install it or set BETTERLEAKS_BIN, restart the collector, then rescan.";
-    if (result.scanner_incompatible > 0) scannerStatus += " · Incompatible Betterleaks version. Use the supported Betterleaks 1.10.1 release, then rescan.";
+      ? "Legacy results, waiting for Betterleaks" : "Betterleaks";
+    let scannerStatus = engineLabel + ": " + number(result.scanned_commits) + " commits scanned, " +
+      number(queue.pending) + " repositories queued, " + number(queue.running) + " running, " +
+      number(queue.failed) + " to retry, " + number(result.suppressed || 0) +
+      (state.credentialFilters.include_suppressed ? " filtered or superseded candidates" : " filtered or superseded candidates hidden");
+    if (result.rescan_pending) scannerStatus += ", full rescan in progress (run " + number(result.rescan_epoch) + ")";
+    if (result.scanner_unavailable > 0) scannerStatus += ". Betterleaks is unavailable to the collector. Install it or set BETTERLEAKS_BIN, restart the collector, then rescan.";
+    if (result.scanner_incompatible > 0) scannerStatus += ". Incompatible Betterleaks version. Use the supported Betterleaks 1.10.1 release, then rescan.";
     text("#credential-status", scannerStatus);
     const items = asArray(result.items), key = JSON.stringify(items);
     if (list.dataset.renderKey !== key) {
@@ -581,8 +653,8 @@ async function loadCredentials(quiet = false) {
         details.open = expanded.has(details.dataset.findingKey);
         const summary = node("summary");
         const occurrences = Number(finding.occurrences) || 1;
-        summary.append(node("strong", "", String(finding.kind || "Potential secret").replaceAll("_", " ") + (finding.suppressed ? " · filtered" : "")),
-          node("span", "row-subtitle", finding.path + ":" + finding.line + " · " +
+        summary.append(icon("chevron-right"), node("strong", "", String(finding.kind || "Potential secret").replaceAll("_", " ") + (finding.suppressed ? ", filtered" : "")),
+          node("span", "row-subtitle", finding.path + ":" + finding.line + ", " +
             (occurrences > 1 ? number(occurrences) + " commits" : String(finding.sha || "").slice(0, 12))));
         const location = node("p", "row-subtitle", (occurrences > 1 ? "One matching commit: " : "Commit ") + finding.sha);
         details.append(summary, location, node("p", "row-subtitle", "Credential / key"),
@@ -598,7 +670,7 @@ async function loadCredentials(quiet = false) {
         if (replacement) $("summary", replacement).focus({ preventScroll: true });
       }
     }
-    text("#credential-page-label", "Page " + (Math.floor(offset / pageSize) + 1) + " · " + number(result.total) + " findings");
+    text("#credential-page-label", "Page " + (Math.floor(offset / pageSize) + 1) + ", " + number(result.total) + " findings");
     $("#credential-prev").disabled = offset <= 0;
     $("#credential-next").disabled = offset + items.length >= result.total;
     return true;
@@ -625,8 +697,8 @@ function renderTargets() {
     const user = sourceUser && sourceUser.discover_repositories ? sourceUser : null;
     const excluded = !!user && asArray(user.exclude_repositories).some(name => same(name, repo.name));
     const status = repo.status || (isManual ? "configured" : "discovered");
-    const label = { configured: "Configured", discovered: "Discovered", paused: "Paused", archived: "Archive only" }[status] || status;
-    repoList.append(repoRow(repo, { actions: true, source: label + (repo.source && repo.source !== "configured" ? " · " + repo.source : ""), manual: isManual, user, excluded, inactive: status === "archived" }));
+    const label = targetStatus[status] || status;
+    repoList.append(repoRow(repo, { actions: true, source: label + (repo.source && repo.source !== "configured" ? " through " + repo.source : ""), manual: isManual, user, excluded, inactive: status === "archived" }));
   }
   if (!repoList.childElementCount) showState(repoList, "No repositories match these filters.");
   restoreListFocus(repoList, repoFocus);
@@ -641,13 +713,12 @@ function renderTargets() {
     const depth = user.auto_added_depth || (user.auto_added ? 1 : 0);
     const row = node("div", "target-row");
     row.dataset.rowKey = user.login;
-    const icon = node("div", "target-icon", "◎"); icon.setAttribute("aria-hidden", "true");
-    const body = node("div", "target-body");
-    body.append(node("div", "row-title", user.login), node("div", "row-subtitle", [depth > 0 ? "Auto-added (depth " + depth + ")" : "", user.discover_repositories ? "Repository discovery" : "Public activity", user.authenticated_events ? "Authenticated events" : "", user.poll_interval || "Default interval"].filter(Boolean).join(" · ")));
+    const body = node("div");
+    body.append(node("div", "row-title", user.login), node("div", "row-subtitle", [user.discover_repositories ? "Repository discovery" : "Public activity", user.authenticated_events ? "authenticated events" : "", user.poll_interval ? "every " + user.poll_interval : "default interval", depth > 0 ? "added as a friend at depth " + depth : ""].filter(Boolean).join(", ")));
     const actions = node("div", "target-actions");
     if (depth < friendSettings.max_depth) actions.append(action("Check friends", () => checkFriends({ login: user.login })));
     actions.append(action("View log", () => viewLog({ login: user.login }, user.login)), action("Edit", () => editTarget("user", user)), action("Remove", () => removeUser(user), true));
-    row.append(icon, body, actions); userList.append(row);
+    row.append(body, actions); userList.append(row);
   }
   fitPeoplePage();
   restoreListFocus(userList, userFocus);
@@ -662,7 +733,7 @@ function renderFriendSettings(settings) {
   form.elements.max_depth.value = settings.max_depth;
   form.elements.max_checks.value = settings.max_checks;
   const label = $("#auto-add-friends-label");
-  if (label) label.textContent = "Also track less-popular friends (<" + number(settings.max_connections) + " followers + following, depth " + settings.max_depth + ")";
+  if (label) label.textContent = "Also track less-popular friends (under " + number(settings.max_connections) + " followers + following, depth " + settings.max_depth + ")";
 }
 function fitPeoplePage() {
   const list = $("#configured-users");
@@ -689,7 +760,7 @@ async function loadTargets(quiet = false) {
   try {
     const params = { ...filters(form), user_q: user.value.trim(), limit: targetPageSize, offset: state.targetOffset, user_limit: peopleLookahead, user_offset: state.userOffset };
     const [targets, config, friendSettings] = await Promise.all([pageRequest("/api/targets?" + query(params)), request("/api/config"), request("/api/targets/users/friend-settings").catch(() => state.friendSettings || { max_connections: 100, max_depth: 1, max_checks: 40 })]);
-    if (requestID !== state.targetRequest) return false;
+    if (requestID !== state.targetRequest) return true;
     const emptyRepoPage = params.offset > 0 && !asArray(targets.repositories).length;
     const emptyUserPage = params.user_offset > 0 && !asArray(targets.users).length;
     if (emptyRepoPage || emptyUserPage) {
@@ -699,7 +770,7 @@ async function loadTargets(quiet = false) {
     }
     state.targets = targets; state.config = config; state.friendSettings = friendSettings; renderTargets(); return true;
   } catch (error) {
-    if (requestID !== state.targetRequest || error.name === "AbortError") return false;
+    if (requestID !== state.targetRequest || error.name === "AbortError") return true;
     if (!quiet) for (const selector of ["#overview-repos", "#configured-repos", "#configured-users"]) showState($(selector), "Could not load targets: " + friendlyError(error), true);
     return false;
   }
@@ -815,7 +886,7 @@ function setupOptionFilters() {
       previous.disabled = offset === 0; next.disabled = !more;
       const showTools = more || offset > 0 || Boolean(search.value.trim());
       search.hidden = !showTools; paging.hidden = !showTools;
-      status.textContent = "Page " + (Math.floor(offset / 100) + 1) + (values.length ? " · " + values.length + " shown" : " · no matches");
+      status.textContent = values.length ? "Page " + (Math.floor(offset / 100) + 1) : "No matches";
     };
     const load = async () => {
       const id = prepare();
@@ -848,7 +919,7 @@ async function loadFilterOptions() {
 }
 function openRepository(repo, archived = null) {
   resetRepository(repo);
-  if (archived) selectCommit({ sha: archived.sha, subject: "Archived commit tree" + (archived.ref ? " · " + archived.ref : "") });
+  if (archived) selectCommit({ sha: archived.sha, subject: "Archived commit tree" + (archived.ref ? " on " + archived.ref : "") });
   const fragment = "#repository?" + query(state.repo);
   if (location.hash === fragment) route(); else location.hash = fragment;
 }
@@ -866,7 +937,7 @@ function resetRepository(repo) {
   state.sourceRequest++;
   text("#repository-title", targetName(repo.owner, repo.name));
   text("#source-title", "Select a commit");
-  text("#source-description", "Choose a commit to explore its archived files.");
+  text("#source-description", "Its archived files open here");
   $("#snapshot-download").disabled = true;
   $("#commit-bundle-download").disabled = true;
   clear($("#source-breadcrumbs"));
@@ -877,21 +948,19 @@ function focusHistory(ref, before, after) {
   state.historyFocus = { tip: before || after, compare: before && after !== before ? after : "" };
   state.historyOffset = 0;
   const label = before && after ? "Before and after " : before ? "Before " : "After ";
-  text("#history-view-label", label + (ref.kind === "delete" ? "deletion" : "force-push") + " · " + ref.ref_name);
+  text("#history-view-label", label + (ref.kind === "delete" ? "deletion" : "force-push") + " of " + ref.ref_name);
   $("#history-show-all").hidden = false;
   const tips = $("#history-focus-tips");
   clear(tips);
   for (const [side, sha] of [["Before", before], ["After", after]]) {
-    if (sha) tips.append(action(side + " · " + sha.slice(0, 12), () => selectCommit({ sha, subject: ref.ref_name + " · " + side.toLowerCase() })));
+    if (sha) tips.append(action(side + " " + sha.slice(0, 12), () => selectCommit({ sha, subject: ref.ref_name + " " + side.toLowerCase() + " the change" })));
   }
   loadHistory();
 }
 function repoChangeRow(ref) {
   const row = node("div", "repo-change");
   const details = node("div", "repo-change-details");
-  const kind = ref.kind === "delete" ? "Deleted" : "Force-pushed";
-  const short = id => id ? id.slice(0, 12) : "deleted";
-  details.append(node("div", "row-title", ref.ref_name), node("div", "commit-meta", short(ref.old_sha) + " → " + short(ref.new_sha)));
+  details.append(node("div", "ref-name", ref.ref_name), shaChange(ref));
   const status = node("span", "commit-meta"); status.setAttribute("role", "status");
   const button = action(ref.kind === "delete" ? "Show deleted history" : "Compare before and after", async () => {
     const repo = state.repo;
@@ -924,7 +993,7 @@ function repoChangeRow(ref) {
   });
   const controls = node("div", "repo-change-controls");
   controls.append(button, status);
-  row.append(node("span", "kind " + ref.kind, kind), details, controls);
+  row.append(node("span", "kind " + ref.kind, refKinds[ref.kind] || ref.kind), details, controls);
   return row;
 }
 async function loadRepoChanges(quiet = false) {
@@ -938,7 +1007,7 @@ async function loadRepoChanges(quiet = false) {
   }
   try {
     const result = await pageRequest("/api/refs?" + query(repoQuery({ kind, limit: pageSize, offset })));
-    if (repo !== state.repo || serial !== state.repoChangeRequest) return false;
+    if (repo !== state.repo || serial !== state.repoChangeRequest) return true;
     const key = JSON.stringify([offset, kind, result]);
     if (quiet && (key === state.repoChangeKey || list.contains(document.activeElement) || $("button:disabled", list))) return true;
     clear(list);
@@ -952,11 +1021,6 @@ async function loadRepoChanges(quiet = false) {
     if (!quiet && repo === state.repo && serial === state.repoChangeRequest) showState(list, "Could not load changes. " + friendlyError(error), true);
     return false;
   }
-}
-function svgNode(tag, attrs) {
-  const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [name, value] of Object.entries(attrs)) element.setAttribute(name, String(value));
-  return element;
 }
 function drawGraph(commits, container) {
   const old = $(".graph-canvas", container); if (old) old.remove();
@@ -982,7 +1046,7 @@ function drawGraph(commits, container) {
   container.style.setProperty("--graph-width", (width + 8) + "px");
   const height = container.scrollHeight;
   const graph = svgNode("svg", { class: "graph-canvas", width, height, "aria-hidden": "true" });
-  const colors = ["#b5a0ff", "#78cbaa", "#7fb3f0", "#e9bd7d", "#db96ba", "#8acbd2"];
+  const colors = ["#e0b15a", "#8fb0c4", "#92bd8c", "#c79a86", "#b3a6bd", "#8db8ad"];
   const x = lane => 18 + lane * 18;
   function line(x1, y1, x2, y2, lane) {
     graph.append(svgNode("path", { d: `M ${x1} ${y1} L ${x2} ${y2}`, fill: "none", stroke: colors[lane % colors.length], "stroke-width": 2, opacity: 0.85 }));
@@ -991,7 +1055,7 @@ function drawGraph(commits, container) {
     const row = rows[i], top = row.offsetTop, mid = top + row.offsetHeight / 2, bottom = top + row.offsetHeight;
     plan.before.forEach((sha, lane) => { if (!sha) return; if (lane === plan.lane) line(x(lane), top, x(lane), mid, lane); else if (plan.after[lane] === sha) line(x(lane), top, x(lane), bottom, lane); });
     plan.destinations.forEach(to => line(x(plan.lane), mid, x(to), bottom, to));
-    graph.append(svgNode("circle", { cx: x(plan.lane), cy: mid, r: 5, fill: colors[plan.lane % colors.length], stroke: "#131720", "stroke-width": 2 }));
+    graph.append(svgNode("circle", { cx: x(plan.lane), cy: mid, r: 5, fill: colors[plan.lane % colors.length], stroke: "#1a1a18", "stroke-width": 2 }));
   });
   container.prepend(graph);
 }
@@ -1007,7 +1071,7 @@ async function loadHistory(quiet = false) {
   if (!quiet) showState(list, "Loading commit history…");
   try {
     const result = await pageRequest("/api/repository/history?" + query(repoQuery({ limit: pageSize, offset, ...focus })));
-    if (currentRepo !== state.repo || serial !== state.historyRequest) return false;
+    if (currentRepo !== state.repo || serial !== state.historyRequest) return true;
     const key = JSON.stringify([offset, focus, result.commits, result.has_more]);
     if (quiet && key === state.historyDataKey) return true;
     const graphScroll = $(".graph-scroll"), previousLeft = graphScroll.scrollLeft, previousTop = graphScroll.scrollTop;
@@ -1023,11 +1087,11 @@ async function loadHistory(quiet = false) {
       button.type = "button";
       button.dataset.sha = commit.sha || "";
       button.append(node("div", "commit-subject", commit.subject || "Untitled commit"));
-      button.append(node("div", "commit-meta", [String(commit.sha || "").slice(0, 12), commit.author, displayTime(commit.timestamp)].filter(Boolean).join(" · ")));
+      button.append(node("div", "commit-meta", [String(commit.sha || "").slice(0, 12), commit.author, displayTime(commit.timestamp)].filter(Boolean).join(", ")));
       for (const ref of asArray(commit.refs)) button.append(node("span", "ref-tag" + (String(ref).startsWith("refs/keep/") ? " keep" : ""), ref));
       for (const change of asArray(commit.changes)) {
         const label = change.kind === "delete" ? "Before deletion" : change.side === "before" ? "Before force-push" : "After force-push";
-        button.append(node("span", "ref-tag history-change " + change.kind, label + " · " + change.ref_name));
+        button.append(node("span", "ref-tag history-change " + change.kind, label + " of " + change.ref_name));
       }
       if (commit.changes_truncated) button.append(node("span", "ref-tag", "More recorded changes"));
       button.addEventListener("click", () => selectCommit(commit));
@@ -1084,7 +1148,7 @@ async function loadTree(path, offset = 0) {
     if (!entries.length) showState(content, "This directory is empty.");
     for (const entry of entries) {
       const row = node("div", "source-entry"), isDirectory = entry.type === "tree" || entry.type === "directory";
-      row.append(node("span", "entry-icon", isDirectory ? "▸" : "·"));
+      row.append(icon(isDirectory ? "folder" : entry.type === "commit" ? "folder-git-2" : "file", isDirectory ? "folder" : ""));
       const button = node("button", "", entry.name); button.type = "button";
       button.addEventListener("click", () => {
         if (isDirectory) loadTree(entry.path);
@@ -1128,7 +1192,7 @@ async function loadFile(path, offset = 0, previousOffsets = [], binary = false) 
           const ascii = bytes.map(byte => byte >= 32 && byte <= 126 ? String.fromCharCode(byte) : ".").join("");
           lines.push((offset + i).toString(16).padStart(8, "0") + "  " + hex + "  |" + ascii + "|");
         }
-        content.append(node("div", "source-file-message", "Binary file · hexadecimal and ASCII preview"), node("pre", "source-file", lines.join("\n")));
+        content.append(node("div", "source-file-message", "Binary file, shown as hexadecimal and ASCII"), node("pre", "source-file", lines.join("\n")));
       } catch (_) { content.append(node("div", "source-file-message", "Binary preview is unavailable. You can download the snapshot to retrieve this file.")); }
     }
     else if (result.encoding === "utf-8" || result.encoding === "utf8" || !result.encoding) content.append(node("pre", "source-file", result.content || ""));
@@ -1139,7 +1203,7 @@ async function loadFile(path, offset = 0, previousOffsets = [], binary = false) 
       previous.type = next.type = "button"; previous.disabled = !previousOffsets.length; next.disabled = !Number.isFinite(nextOffset) || nextOffset <= offset;
       previous.addEventListener("click", () => loadFile(path, previousOffsets[previousOffsets.length - 1], previousOffsets.slice(0, -1), binary));
       next.addEventListener("click", () => loadFile(path, nextOffset, [...previousOffsets, offset], binary));
-      paging.append(previous, node("span", "", "Showing part " + (previousOffsets.length + 1) + " · " + number(result.size) + " bytes total"), next); content.append(paging);
+      paging.append(previous, node("span", "", "Part " + (previousOffsets.length + 1) + " of a file with " + number(result.size) + " bytes"), next); content.append(paging);
     }
   } catch (error) { if (requestID === state.sourceRequest) showState(content, "Could not load file: " + friendlyError(error), true); }
 }
@@ -1207,59 +1271,6 @@ function moveSearchSelection(delta) {
     if (selected) { $("#user-search").setAttribute("aria-activedescendant", button.id); button.scrollIntoView({ block: "nearest" }); }
   }
 }
-Object.assign(state, { statsRange: "24h", statsRequest: 0 });
-const svgNS = "http://www.w3.org/2000/svg";
-const statSeries = [["commits", "Commits", "series-commits"], ["events", "GitHub events", "series-events"], ["ref_changes", "Ref updates", "series-refs"]];
-function svgNode(tag, attributes = {}) {
-  const element = document.createElementNS(svgNS, tag);
-  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
-  return element;
-}
-function svgText(x, y, value, anchor) {
-  const label = svgNode("text", { x, y, class: "chart-axis", "text-anchor": anchor });
-  label.textContent = value;
-  return label;
-}
-function bucketLabel(start, seconds) {
-  const date = new Date(start);
-  if (Number.isNaN(date.getTime())) return "";
-  if (seconds >= 86400) return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date);
-  if (seconds >= 21600) return new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit" }).format(date);
-  return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date);
-}
-function renderTimeline(container, series, seconds) {
-  clear(container);
-  if (!series.length) return showState(container, "No activity in this period.");
-  const width = 960, height = 230, left = 44, right = 8, top = 14, bottom = 28;
-  const plotWidth = width - left - right, plotHeight = height - top - bottom;
-  const max = Math.max(1, ...series.flatMap(bucket => statSeries.map(([key]) => Number(bucket[key]) || 0)));
-  const chart = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, class: "timeline-chart", role: "img", "aria-label": "Commits, GitHub events, and ref updates over time" });
-  for (const fraction of [0, 0.5, 1]) {
-    const y = top + plotHeight * (1 - fraction);
-    chart.append(svgNode("line", { x1: left, x2: width - right, y1: y, y2: y, class: "chart-grid" }), svgText(left - 8, y + 4, number(Math.round(max * fraction)), "end"));
-  }
-  const slot = plotWidth / series.length, bar = Math.max(1, (slot - 3) / statSeries.length), labelEvery = Math.ceil(series.length / 8);
-  series.forEach((bucket, index) => {
-    const x = left + index * slot + 1.5, group = svgNode("g", { class: "chart-bucket" }), title = svgNode("title");
-    const parts = statSeries.map(([key, label]) => label + ": " + number(bucket[key] || 0));
-    if (bucket.force_pushes) parts.push("Force-pushes: " + number(bucket.force_pushes));
-    title.textContent = bucketLabel(bucket.start, seconds) + "\n" + parts.join("\n");
-    group.append(title, svgNode("rect", { x: x - 1.5, y: top, width: slot, height: plotHeight, class: "chart-hit" }));
-    statSeries.forEach(([key, , className], offset) => {
-      const value = Number(bucket[key]) || 0, barHeight = value ? Math.max(2, plotHeight * value / max) : 0;
-      if (barHeight) group.append(svgNode("rect", { x: x + offset * bar, y: top + plotHeight - barHeight, width: Math.max(1, bar - 1), height: barHeight, rx: Math.min(2, bar / 3), class: className }));
-    });
-    if (bucket.force_pushes) group.append(svgNode("circle", { cx: x + (slot - 3) / 2, cy: top - 6, r: 4, class: "series-force" }));
-    chart.append(group);
-    if (index % labelEvery === 0) chart.append(svgText(x + (slot - 3) / 2, height - 8, bucketLabel(bucket.start, seconds), "middle"));
-  });
-  const legend = node("div", "chart-legend");
-  for (const [className, label] of [...statSeries.map(([, label, className]) => [className, label]), ["series-force", "Force-push"]]) {
-    const item = node("span", "legend-item"), swatch = node("span", "legend-swatch " + className);
-    swatch.setAttribute("aria-hidden", "true"); item.append(swatch, document.createTextNode(label)); legend.append(item);
-  }
-  container.append(chart, legend);
-}
 function renderBars(container, items, empty, label, value, detail) {
   clear(container);
   if (!items.length) return showState(container, empty);
@@ -1272,24 +1283,6 @@ function renderBars(container, items, empty, label, value, detail) {
     if (detail) row.append(node("div", "row-subtitle", detail(item)));
     container.append(row);
   }
-}
-function renderHeatmap(container, grid) {
-  clear(container);
-  const rows = asArray(grid), max = Math.max(1, ...rows.flat().map(Number).filter(Number.isFinite));
-  const map = node("div", "heatmap"); map.setAttribute("role", "table"); map.setAttribute("aria-label", "Commits by weekday and hour");
-  map.append(node("span", "heat-label"));
-  for (let hour = 0; hour < 24; hour++) map.append(node("span", "heat-label heat-hour", hour % 3 === 0 ? String(hour).padStart(2, "0") : ""));
-  const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
-  for (const day of [1, 2, 3, 4, 5, 6, 0]) {
-    const dayName = weekday.format(new Date(2024, 0, 7 + day));
-    map.append(node("span", "heat-label", dayName));
-    for (let hour = 0; hour < 24; hour++) {
-      const count = Number(rows[day]?.[hour]) || 0, cell = node("span", "heat-cell level-" + (count ? Math.ceil(4 * count / max) : 0));
-      cell.title = dayName + " " + String(hour).padStart(2, "0") + ":00 · " + number(count) + (count === 1 ? " commit" : " commits");
-      map.append(cell);
-    }
-  }
-  container.append(map);
 }
 function duration(seconds) {
   const value = Number(seconds);
@@ -1316,67 +1309,9 @@ function renderPolling(container, polling) {
     ["Checks running now", number(schedule.repositories_busy) + " of " + number(schedule.workers)],
     ["Plan updated", compactTime(schedule.updated_at)],
   );
-  for (const [label, value] of facts) {
-    const fact = node("div", "stat-fact");
-    fact.append(node("span", "", label), node("strong", "", value));
-    container.append(fact);
-  }
+  for (const [label, value] of facts) definition(container, label, value);
   if (!schedule) container.append(node("p", "panel-description", "The archiver publishes its schedule after it starts with this version."));
 }
-async function loadStatistics(quiet = false) {
-  const requestID = ++state.statsRequest, range = state.statsRange;
-  for (const button of $$("[data-stats-range]")) button.setAttribute("aria-pressed", String(button.dataset.statsRange === range));
-  if (!quiet && !$("#stats-timeline").dataset.loaded) showState($("#stats-timeline"), "Loading statistics…");
-  try {
-    const result = await pageRequest("/api/statistics?" + query({ range, tz: -new Date().getTimezoneOffset() }));
-    if (requestID !== state.statsRequest || state.route !== "statistics") return true;
-    const summary = result.summary || {}, periodName = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" }[range];
-    $("#stats-status").hidden = true;
-    text("#stat-commits-hour", number(summary.commits_hour));
-    text("#stat-commits-day", number(summary.commits_day) + " in the last 24 hours");
-    text("#stat-events-hour", number(summary.events_hour));
-    text("#stat-events-day", number(summary.events_day) + " in the last 24 hours · " + number(summary.pushes_hour) + " pushes this hour");
-    text("#stat-refs-hour", number(summary.ref_changes_hour));
-    text("#stat-refs-day", number(summary.ref_changes_day) + " in the last 24 hours");
-    text("#stat-force", number(summary.force_pushes));
-    text("#stat-deletions", number(summary.deletions) + " deletions in the last " + periodName);
-    text("#stats-active", number(summary.active_repositories) + " active repositories and " + number(summary.active_people) + " active people in the last " + periodName + ".");
-    renderTimeline($("#stats-timeline"), asArray(result.series), Number(result.bucket_seconds) || 3600);
-    $("#stats-timeline").dataset.loaded = "true";
-    renderBars($("#stats-repos"), asArray(result.top_repositories), "No repository activity in this period.", repoLink,
-      repo => (repo.commits || 0) + (repo.events || 0) + (repo.ref_changes || 0),
-      repo => [number(repo.commits || 0) + " commits", number(repo.events || 0) + " events", number(repo.ref_changes || 0) + " ref updates"].join(" · "));
-    renderBars($("#stats-types"), asArray(result.event_types), "No GitHub events in this period.", item => node("span", "bar-label", eventName(item.label)), item => item.count || 0);
-    renderBars($("#stats-actors"), asArray(result.top_actors), "No GitHub events in this period.", item => node("span", "bar-label", item.label || "Unknown"), item => item.count || 0);
-    renderBars($("#stats-authors"), asArray(result.top_authors), "No archived commits in this period.", item => node("span", "bar-label", item.name || item.email || "Unknown"), item => item.commits || 0, item => item.email || "");
-    renderHeatmap($("#stats-heatmap"), result.heatmap);
-    const rewrites = asArray(result.recent_rewrites), list = $("#stats-rewrites"), key = JSON.stringify(rewrites);
-    if (list.dataset.renderKey !== key) {
-      clear(list);
-      if (!rewrites.length) showState(list, "No force-pushes or deletions in this period.");
-      else { for (const ref of rewrites) list.append(refRow(ref)); list.dataset.renderKey = key; }
-    }
-    renderPolling($("#stats-polling"), result.polling);
-    return true;
-  } catch (error) {
-    if (requestID !== state.statsRequest) return true;
-    const status = $("#stats-status");
-    status.textContent = "Could not load statistics: " + friendlyError(error); status.hidden = false;
-    if (!$("#stats-timeline").dataset.loaded) showState($("#stats-timeline"), "Statistics are unavailable.", true);
-    return false;
-  }
-}
-for (const button of $$("[data-stats-range]")) button.addEventListener("click", () => {
-  if (state.statsRange === button.dataset.statsRange) return;
-  state.statsRange = button.dataset.statsRange;
-  loadStatistics();
-});
-$("#stats-all-rewrites").addEventListener("click", () => {
-  const form = $("#ref-filter");
-  for (const field of form.elements) if (field.name && field.tagName !== "BUTTON") field.value = field.name === "sort" ? "newest" : field.name === "kind" ? "force_push" : "";
-  state.refFilters = { sort: "newest", kind: "force_push" }; state.refOffset = 0;
-  location.hash = "refs";
-});
 Object.assign(state, { workersRequest: 0 });
 const jobKinds = { feed: "Event feed", authenticated_feed: "Private event feed", discovery: "Repository discovery", repository: "Repository check" };
 const jobFailures = {
@@ -1395,24 +1330,22 @@ function progressBar(done, total, label) {
   track.setAttribute("role", "progressbar"); track.setAttribute("aria-label", label);
   track.setAttribute("aria-valuemin", "0"); track.setAttribute("aria-valuemax", "100"); track.setAttribute("aria-valuenow", String(Math.round(share)));
   const head = node("div", "bar-head");
-  head.append(node("span", "bar-label", label), node("span", "bar-value", total > 0 ? Math.floor(share) + "% · " + number(done) + " of " + number(total) : "Nothing queued"));
+  head.append(node("span", "bar-label", label), node("span", "bar-value", total > 0 ? Math.floor(share) + "%, " + number(done) + " of " + number(total) : "Nothing queued"));
   wrap.append(head, track);
   return wrap;
 }
 function jobRow(job, finished) {
   const row = node("div", "job-row" + (job.failed ? " failed" : ""));
-  const icon = node("div", "activity-icon", job.kind === "repository" ? "⑂" : job.kind === "discovery" ? "⌕" : "◷"); icon.setAttribute("aria-hidden", "true");
-  const body = node("div", "ref-body"), title = node("div", "job-title");
+  const body = node("div"), title = node("div", "job-title");
   title.append(node("strong", "", jobKinds[job.kind] || String(job.kind || "Job")));
   const target = String(job.target || "");
   if (job.kind === "repository" && target.includes("/")) {
     const [owner, name] = target.split("/", 2); title.append(repoLink({ owner, name }));
   } else title.append(node("span", "job-target", target));
-  body.append(title, node("div", "row-subtitle", [job.reason ? "Why: " + job.reason : "", job.friend ? "Friend target" : "Selected target",
-    finished ? "Started " + compactTime(job.started) : "Started " + elapsed(job.started) + " ago"].filter(Boolean).join(" · ")));
-  const side = finished ? node("span", "kind" + (job.failed ? " delete" : " ok"), (job.failed ? "Failed · " : "OK · ") + duration((job.duration_ms || 0) / 1000))
-    : node("span", "kind running", "Running · " + elapsed(job.started));
-  row.append(icon, body, side);
+  body.append(title, node("div", "row-subtitle", [job.friend ? "Friend target" : "Selected target", job.reason, finished ? "started " + compactTime(job.started) : ""].filter(Boolean).join(", ")));
+  const side = finished ? node("span", "kind" + (job.failed ? " delete" : " ok"), (job.failed ? "Failed after " : "Done in ") + duration((job.duration_ms || 0) / 1000))
+    : node("span", "kind running", "Running for " + elapsed(job.started));
+  row.append(body, side);
   return row;
 }
 function renderQueue(container, queue, unit) {
@@ -1425,14 +1358,14 @@ function renderQueue(container, queue, unit) {
   }
   container.append(counts, node("p", "panel-description", number(q.commits || 0) + " " + unit.toLowerCase() + "."));
   const active = asArray(q.active);
-  container.append(node("div", "section-kicker worker-sub", active.length ? "WORKING ON" : "IDLE"));
+  container.append(node("h3", "worker-sub", active.length ? "Working on" : "Idle"));
   if (!active.length) container.append(node("p", "panel-description", (q.pending || 0) ? "Waiting for the next repository to be claimed." : "No repositories are waiting."));
   for (const repo of active) {
     const row = node("div", "worker-active"); row.append(repoLink(repo), node("span", "bar-value", number(repo.commits) + " commits done so far")); container.append(row);
   }
   const errors = asArray(q.errors);
   if (errors.length) {
-    container.append(node("div", "section-kicker worker-sub", "WAITING TO RETRY"));
+    container.append(node("h3", "worker-sub", "Waiting to retry"));
     for (const item of errors) {
       const row = node("div", "worker-active"); row.append(node("span", "bar-label", jobFailures[item.label] || String(item.label || "Unknown").replaceAll("_", " ")), node("span", "bar-value", number(item.count))); container.append(row);
     }
@@ -1442,14 +1375,13 @@ function renderWorkers(result) {
   const plan = result.schedule, collector = result.collector || {}, now = Date.now();
   const running = Boolean(collector.running);
   text("#workers-state", running ? "Running" : collector.state === "stopped" ? "Stopped" : "Not responding");
-  $("#workers-dot").className = "stat-icon " + (running ? "mint" : "amber");
   text("#workers-uptime", running && plan?.started_at ? "Schedule running for " + elapsed(plan.started_at, now) : collector.last_seen ? "Last seen " + compactTime(collector.last_seen) : "Never seen");
   const age = plan ? (now - new Date(plan.updated_at).getTime()) / 1000 : Infinity, stale = $("#workers-stale");
   stale.hidden = Boolean(plan) && age < 30;
   stale.textContent = !plan ? "The archiver has not published its activity yet. It does so every few seconds after it starts with this version." : "This activity snapshot is from " + compactTime(plan.updated_at) + (running ? "." : "; the archiver is not running.");
   const hour = asArray(plan?.last_hour), done = hour.reduce((sum, c) => sum + (c.done || 0), 0), failed = hour.reduce((sum, c) => sum + (c.failed || 0), 0);
   text("#workers-busy", plan ? number(plan.repositories_busy) + " of " + number(plan.workers) : "—");
-  text("#workers-waiting", plan ? number(plan.selected_due) + " selected repositories due · " + number(plan.triggered_waiting) + " triggered by activity" : "—");
+  text("#workers-waiting", plan ? number(plan.selected_due) + " due, " + number(plan.triggered_waiting) + " triggered by activity" : "—");
   text("#workers-done", plan ? number(done) : "—");
   text("#workers-failed", plan ? number(failed) + " failed" : "—");
   const friends = plan?.friend_targets || 0, fresh = plan?.friend_fresh || 0;
@@ -1461,7 +1393,7 @@ function renderWorkers(result) {
   if (!jobs.length) showState(list, plan ? "Nothing is running right now." : "No activity published yet.");
   for (const job of jobs) list.append(jobRow(job, false));
   const next = plan?.next_friend_at ? new Date(plan.next_friend_at).getTime() : NaN;
-  text("#workers-next", !plan ? "Waiting for the archiver." : friends ? "Next friend check " + (next > now ? "in " + elapsed(now, next) : "as soon as a worker is free") + " · one every " + duration(plan.friend_spacing_ms / 1000) + " · average repository check " + duration(plan.average_repo_poll_ms / 1000) + "." : "Average repository check " + duration(plan.average_repo_poll_ms / 1000) + ".");
+  text("#workers-next", !plan ? "Waiting for the archiver." : friends ? "Next friend check " + (next > now ? "in " + elapsed(now, next) : "as soon as a worker is free") + ", then one every " + duration(plan.friend_spacing_ms / 1000) + ". A repository check takes " + duration(plan.average_repo_poll_ms / 1000) + " on average" : "A repository check takes " + duration(plan.average_repo_poll_ms / 1000) + " on average");
 
   const rotation = $("#workers-rotation-panel");
   clear(rotation);
@@ -1475,7 +1407,7 @@ function renderWorkers(result) {
     rotation.append(facts);
   }
   renderBars($("#workers-hour"), hour, plan ? "No checks finished in the last hour." : "No activity published yet.",
-    c => node("span", "bar-label", (jobKinds[c.kind] || c.kind) + (c.friend ? " · friends" : " · selected")), c => c.done || 0,
+    c => node("span", "bar-label", (jobKinds[c.kind] || c.kind) + (c.friend ? ", friends" : ", selected")), c => c.done || 0,
     c => (c.failed ? number(c.failed) + " failed" : "No failures"));
   renderQueue($("#workers-credentials"), result.credentials, "Commits scanned");
   renderQueue($("#workers-identities"), result.commit_users, "Commits indexed");
@@ -1493,10 +1425,10 @@ function renderWorkers(result) {
     ["Commit dates recorded", number(ref.indexed)],
     ["Refs still undated", number(ref.unresolved)],
     ["Last friend discovery", friendsCheck.last ? compactTime(friendsCheck.last) : "Never"],
-    ["Friend checks · 24 hours", number(friendsCheck.checked_day)],
-    ["Friend checks · total", number(friendsCheck.checked)],
+    ["Friend checks in 24 hours", number(friendsCheck.checked_day)],
+    ["Friend checks in total", number(friendsCheck.checked)],
   ]) {
-    const fact = node("div", "stat-fact"); fact.append(node("span", "", label), node("strong", "", value)); tasks.append(fact);
+    definition(tasks, label, value);
   }
 }
 async function loadWorkers(quiet = false) {
@@ -1516,6 +1448,12 @@ async function loadWorkers(quiet = false) {
     return false;
   }
 }
+function readCommitUserHash(params) {
+  const form = $("#commit-user-filter").elements, before = JSON.stringify(state.commitUserFilters);
+  for (const name of ["q", "field", "kind"]) form[name].value = params.get(name) || "";
+  state.commitUserFilters = filters($("#commit-user-filter"));
+  if (JSON.stringify(state.commitUserFilters) !== before) state.commitUserOffset = 0;
+}
 function route() {
   const previousRoute = state.route;
   const [candidate, params] = (location.hash.slice(1) || "overview").split("?", 2);
@@ -1527,6 +1465,11 @@ function route() {
     else if (state.repo?.owner !== owner || state.repo?.name !== name) resetRepository({ owner, name });
   }
   if (state.route === "repository" && !state.repo) state.route = "targets";
+  if (state.route === "statistics" && params) readStatisticsHash(new URLSearchParams(params));
+  if (state.route === "commit-users") {
+    if (params) readCommitUserHash(new URLSearchParams(params));
+    else history.replaceState(null, "", commitUserHash());
+  }
   if (previousRoute !== state.route) {
     for (const { controller } of pendingPages.values()) controller.abort();
     pendingPages.clear();
@@ -1538,7 +1481,13 @@ function route() {
     link.classList.toggle("active", active);
     if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
-  text("#breadcrumb", titles[state.route]);
+  document.title = (state.route === "repository" ? targetName(state.repo.owner, state.repo.name) : titles[state.route]) + " · GitHub Archive";
+  if (previousRoute !== state.route) {
+    window.scrollTo(0, 0);
+    // On a narrow screen the navigation scrolls sideways.
+    const nav = $(".nav"), current = $("[aria-current=page]", nav);
+    if (current && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = current.offsetLeft - nav.offsetLeft - (nav.clientWidth - current.offsetWidth) / 2;
+  }
   if (state.route === "overview") loadOverview();
   if (state.route === "statistics") loadStatistics();
   if (state.route === "workers") loadWorkers();
@@ -1667,9 +1616,9 @@ $("#commit-user-filter [name=q]").addEventListener("input", () => {
   state.commitUserTyping = true;
   $("#commit-user-prev").disabled = true;
   $("#commit-user-next").disabled = true;
-  commitUserSearchTimer = setTimeout(applyCommitUserFilters, searchIdleMs);
+  commitUserSearchTimer = setTimeout(applyCommitUserFilters, 300);
 });
-$("#commit-user-filter [name=kind]").addEventListener("change", applyCommitUserFilters);
+for (const name of ["kind", "field"]) $("#commit-user-filter").elements[name].addEventListener("change", applyCommitUserFilters);
 $("#commit-user-filter").addEventListener("reset", () => {
   clearTimeout(commitUserSearchTimer);
   state.commitUserTyping = false;
@@ -1722,6 +1671,7 @@ $("#repo-change-kind").addEventListener("change", () => { state.repoChangeOffset
 $("#repo-change-prev").addEventListener("click", () => { state.repoChangeOffset = Math.max(0, state.repoChangeOffset - pageSize); loadRepoChanges(); });
 $("#repo-change-next").addEventListener("click", () => { state.repoChangeOffset += pageSize; loadRepoChanges(); });
 $("#repo-bundle").addEventListener("click", () => { if (state.repo) bundle(state.repo); });
+$("#repo-statistics").addEventListener("click", () => { if (state.repo) openStatistics({ range: "30d", repository: targetName(state.repo.owner, state.repo.name) }); });
 $("#snapshot-download").addEventListener("click", () => {
   if (state.repo && state.selectedSHA) window.location.assign("/api/repository/snapshot?" + query(repoQuery({ sha: state.selectedSHA })));
 });
@@ -1817,11 +1767,11 @@ $("#friend-settings-form").addEventListener("submit", async event => {
     notice("Could not save friend scan limits: " + friendlyError(error), true);
   }
 });
+setupStatistics();
 setupTargetControls();
 new ResizeObserver(fitPeoplePage).observe($("#configured-users"));
 setupRecentRefs();
 setupOptionFilters();
-$("#live-status").textContent = "View updates every 10 seconds";
 $("#live-status").title = "The browser refreshes this view every 10 seconds. The archiver polls GitHub on its configured schedule.";
 route();
 if (location.hash && location.hash !== "#overview") loadStats();
@@ -1829,7 +1779,7 @@ async function liveRefresh() {
   if (document.hidden || state.refreshing) return;
   if (pendingPages.size) { await loadStats(true); return; }
   state.refreshing = true;
-  const status = $("#live-status");
+  const status = $("#live-status"), startedAt = location.hash;
   try {
     const browsing = Boolean(document.querySelector("dialog[open]"));
     let ok = true;
@@ -1848,9 +1798,10 @@ async function liveRefresh() {
         if (state.route === "targets") ok = (await loadTargets(true)) && ok;
       }
     }
-    status.textContent = ok ? "View refreshed " + new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date()) : "View refresh failed; retrying";
+    if (location.hash !== startedAt) return;
+    status.textContent = ok ? "Refreshed " + new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date()) : "Refresh failed, retrying";
     status.classList.toggle("error", !ok);
-  } catch (_) { status.textContent = "Update failed; retrying"; status.classList.add("error"); }
+  } catch (_) { status.textContent = "Refresh failed, retrying"; status.classList.add("error"); }
   finally { state.refreshing = false; }
 }
 setInterval(liveRefresh, 10000);

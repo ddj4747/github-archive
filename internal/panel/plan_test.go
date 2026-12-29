@@ -80,7 +80,7 @@ func TestPageReadsStayIndependent(t *testing.T) {
 	p, _ := credentialPanel(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	for _, db := range []*sql.DB{p.reports[0], p.reports[1], p.reports[2], p.identities, p.exports, p.searchDB} {
+	for _, db := range []*sql.DB{p.reports[0], p.reports[1], p.reports[2], p.identities, p.exports, p.searchDB, p.identityDB} {
 		conn, err := db.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
