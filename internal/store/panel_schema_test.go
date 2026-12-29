@@ -93,6 +93,49 @@ func TestIncompleteDatabaseMove(t *testing.T) {
 	}
 }
 
+func TestAuthorTimeMatchesEvidenceJoin(t *testing.T) {
+	db, err := openDatabase(filepath.Join(t.TempDir(), "archive.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	execCredentialTest(t, db,
+		`CREATE TABLE commit_user_evidence(owner TEXT COLLATE NOCASE,name TEXT COLLATE NOCASE,sha TEXT,role TEXT,person TEXT,email TEXT,at TEXT,source TEXT,event_id TEXT,subject TEXT,PRIMARY KEY(owner,name,sha,role,person,email,source,event_id))`,
+		`CREATE INDEX commit_user_evidence_commit ON commit_user_evidence(owner,name,sha)`,
+		`INSERT INTO commit_user_evidence VALUES
+			('o','r','1','author','old','a','2019-01-01','git','',''),
+			('O','R','1','committer','c','c','2026-01-02','git','',''),
+			('o','r','2','committer','c','c','2026-01-03','git','','')`)
+	check := func(want int) {
+		t.Helper()
+		if err := Apply(db); err != nil {
+			t.Fatal(err)
+		}
+		var count, matched int
+		err := db.QueryRow(`WITH expected AS (
+			SELECT DISTINCT julianday(k.at),a.rowid FROM commit_user_evidence k
+			JOIN commit_user_evidence a USING(owner,name,sha)
+			WHERE k.role='committer' AND a.role='author' AND julianday(k.at) IS NOT NULL
+		) SELECT (SELECT count(*) FROM panel_author_time),
+			(SELECT count(*) FROM (SELECT * FROM panel_author_time INTERSECT SELECT * FROM expected))`).Scan(&count, &matched)
+		if err != nil || count != want || matched != want {
+			t.Fatalf("author rows=%d matched=%d want=%d err=%v", count, matched, want, err)
+		}
+	}
+	check(1)
+	execCredentialTest(t, db, `INSERT INTO commit_user_evidence VALUES
+		('o','r','2','author','late','b','2024-01-01','event','12',''),
+		('o','r','2','committer','other','c','2026-01-03','git','',''),
+		('o','r','2','committer','second','c','2026-02-01','git','',''),
+		('o','r','2','committer','bad','c','invalid','git','',''),
+		('o','fork','2','author','fork','x','2026-01-03','git','',''),
+		('o','r','3','author','first','d','','event','13',''),
+		('o','r','3','committer','last','c','2026-01-04','git','','')`,
+		`INSERT OR IGNORE INTO commit_user_evidence SELECT * FROM commit_user_evidence`,
+		`BEGIN; INSERT INTO commit_user_evidence VALUES('o','r','2','author','rollback','e','','event','14',''); ROLLBACK`)
+	check(4)
+}
+
 func TestScanCounterFollowsEpochAndRetry(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {

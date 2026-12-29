@@ -92,6 +92,7 @@ func runPanelBenchmark(b *testing.B, path string) {
 		"recent-ref-changes?limit=6", "refs?sort=newest&limit=20", "refs?sort=oldest&limit=20",
 		"refs?sort=newest&kind=rewrites&limit=20", "commit-users?limit=20", "workers",
 		"statistics?range=24h", "statistics?range=30d", "credentials?grouped=1&limit=20",
+		"refs?sort=newest&limit=20&offset=10000",
 	} {
 		b.Run(endpoint, func(b *testing.B) {
 			for b.Loop() {

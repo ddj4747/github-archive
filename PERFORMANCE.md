@@ -2,10 +2,10 @@
 
 ## What was measured
 
-The same benchmark source ran against commit `f496ac2` and the optimized
+The same benchmark cases ran against commit `f496ac2` and the optimized
 handlers on Windows amd64 with Go 1.27.4 and an Intel Core i5-13600KF.
 Each run created its own temporary SQLite databases. The original primary
-database was 2,089.1 MiB. The updated primary database was 2,265.2 MiB.
+database was 2,089.1 MiB. The updated primary database was 2,207.8 MiB.
 Both scanner databases were 110.2 MiB.
 
 The fixture has 400,000 events with synthetic JSON, 400,000 observed ref
@@ -24,27 +24,30 @@ SQLite and OS page caches were left enabled.
 
 | Workload | Original ms | Updated ms | Speedup |
 | --- | ---: | ---: | ---: |
-| Overview, three requests | 926.045 | 0.443 | 2091× |
-| Totals and heartbeat | 75.282 | 0.196 | 383× |
-| Targets, first six | 854.158 | 0.161 | 5317× |
-| Archive-only targets | 853.045 | 0.185 | 4616× |
-| Events, including payloads | 0.302 | 0.160 | 1.9× |
-| Event summaries¹ | 0.117 | 0.087 | 1.3× |
-| Push events | 390.779 | 0.317 | 1232× |
-| Filter options | 47.002 | 0.326 | 144× |
-| Recent ref changes | 2447.018 | 0.183 | 13405× |
-| Newest ref history | 3343.476 | 0.118 | 28426× |
-| Oldest ref history | 3410.985 | 0.115 | 29780× |
-| Rewrites | 54.276 | 0.148 | 368× |
-| Commit users | 1041.966 | 14.191 | 73.4× |
-| Workers | 5023.599 | 4.309 | 1166× |
-| Statistics, 24 hours | 13689.854 | 43.002 | 318× |
-| Statistics, 30 days | 15050.745 | 1335.863 | 11.3× |
-| Scan status and empty findings² | 111.194 | 0.435 | 255× |
+| Overview, three requests | 926.045 | 0.402 | 2306× |
+| Totals and heartbeat | 75.282 | 0.181 | 417× |
+| Targets, first six | 854.158 | 0.154 | 5530× |
+| Archive-only targets | 853.045 | 0.161 | 5290× |
+| Events, including payloads | 0.302 | 0.133 | 2.3× |
+| Event summaries¹ | 0.117 | 0.063 | 1.9× |
+| Push events | 390.779 | 0.163 | 2392× |
+| Filter options | 47.002 | 0.377 | 125× |
+| Recent ref changes | 2447.018 | 0.164 | 14904× |
+| Newest ref history | 3343.476 | 0.214 | 15602× |
+| Oldest ref history | 3410.985 | 0.151 | 22568× |
+| Rewrites | 54.276 | 0.145 | 374× |
+| Commit users | 1041.966 | 8.742 | 119× |
+| Workers | 5023.599 | 3.444 | 1459× |
+| Statistics, 24 hours | 13689.854 | 11.127 | 1230× |
+| Statistics, 30 days | 15050.745 | 235.246 | 64.0× |
+| Scan status and empty findings² | 111.194 | 0.460 | 242× |
 
-An earlier five-iteration run on the same workload averaged 0.573 ms for
-Overview and 1,036 ms for the 30-day report. Sub-millisecond timings in
-particular vary between runs. Ratios use the unrounded measurements.
+The intermediate version at `c31c60c` took 1,031 ms for the 30-day report
+on a separate run. The new covering event index, timestamp-to-author lookup
+and three independent report readers cut that further. The 10,000-row
+offset case averaged 0.697 ms on the final version. It was added after the
+original run. Sub-millisecond timings in particular vary between runs.
+Ratios use the unrounded measurements.
 
 ¹ The original handler ignored `summary=1` and returned full JSON. The new
 browser requests summaries and loads a full event by scope and event ID on
@@ -53,17 +56,55 @@ demand. Existing callers and exports still get full payloads by default.
 ² This case measures scanner progress on a large set of markers with no
 findings. It does not measure grouping large numbers of findings.
 
-A separate test opened a SQLite backup of the original fixture with database
-and history roots separated. Building indexes took 12.1 seconds and the main
-file grew by 160.5 MiB. All 400,000 event records, 400,000 timeline entries
-and 800,000 indexed commits were accounted for. A subsequent reopen including
-the historical tip check took 15 ms. Fresh inserts and bulk index creation can
-produce different page layouts and sizes.
+In a separate upgrade test, the original code created a 2,089.1 MiB archive.
+First open with the new indexes took 25.2 seconds and grew the main file
+by 160.5 MiB. SQLite can reuse pages released by superseded indexes. Fresh
+inserts and upgrades can therefore produce different file sizes. A normal
+reopen of the freshly seeded benchmark archive took 23 ms.
+
+Both upgraded databases passed `PRAGMA quick_check`. The counters reported
+400,000 events, 400,000 refs and 800,000 commits. There were 400,000 timeline
+entries and 800,000 author links. Using the last observation as a fixed
+report time, the 24-hour, 7-day and 30-day reports were byte-for-byte identical
+before and after the upgrade, with UTC offsets of +330, −420 and 0 minutes
+respectively.
 
 The local Git benchmark measured cold identity indexing of a 256-commit bare
 repository into a fresh database. Over three runs it averaged 9.54 seconds
-before and 0.299 seconds after (32×). Mirror generation, schema setup and
+before and 0.333 seconds after (29×). Mirror generation, schema setup and
 result checks are excluded.
+
+## How much work does a page require?
+
+`TestNavigationPageWork` measures SQLite page-cache hits plus misses on
+the actual navigation connection around each HTTP request. This counts
+logical page fetches, including repeat visits. It does not measure disk I/O.
+The test grows the same tables, uses distinct timestamps, requests 20 rows
+with a one-row lookahead and checks that more data exists.
+
+| Rows per table | Event summaries | Newest refs | Oldest refs | Recent refs | Rewrites |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 3 | 26 | 5 | 26 | 26 |
+| 4,096 | 4 | 49 | 7 | 49 | 49 |
+| 32,768 | 4 | 49 | 7 | 49 | 49 |
+
+An unfiltered newest event page uses one ordered covering index. The test
+checks the query plan for that property. For a fresh query with K requested
+rows and N events, a B-tree descent followed by at most K + 1 entries
+takes O(log N + K) index work for bounded-size entries. Returning K records
+requires at least Ω(K) output work and sending B bytes requires Ω(B) bytes
+of transfer. This bounds the dependence on page size. It does not prove a
+minimum elapsed time or rule out better caching, layouts or compression.
+
+Ref pages also look up rows by id and resolve ties in full identity order.
+On 32,768 rows, skipping 10,000 newest refs took 20,096 page fetches before
+the second pass and 54 after it. Deep pages now skip keys in the narrow
+index before fetching full rows. They still advance through the offset.
+When a page boundary splits a timestamp group, the original sort resolves
+that group. With 1,000 newest refs sharing a timestamp, the first page used
+2,011 fetches. The tests compare deep pages with the export ordering for
+both directions, ties, date ranges, undated rows, filters and end-of-list
+offsets. Results depend on page layout and the SQLite version.
 
 ## Why these requests get faster
 
@@ -76,6 +117,8 @@ result checks are excluded.
   reads no longer revisit every archived event or commit.
 - Separate WAL connections isolate streaming exports, searches and reporting
   from the main navigation queries. Identical concurrent reports share work.
+  Three read transactions share one time cutoff but may see slightly different
+  snapshots if a collector write commits between their first reads.
 - Git metadata reads and SQLite writes use bounded batches. Missing or
   oversized objects still leave the job retryable.
 
@@ -92,10 +135,16 @@ a universal speedup or an optimum.
 Run from the repository root with several GiB free in the temporary directory.
 The benchmarks use temporary data, local Git and the existing module lock.
 They require no GitHub token. For the original measurements, copy only the
-two benchmark test files into a clean copy of `f496ac2` and run the same commands.
+two benchmark test files into a clean copy of `f496ac2` and run the benchmark commands.
 
 ```sh
-go test -mod=readonly -run '^$' -bench BenchmarkLargePanel -benchtime 5x -benchmem -timeout 30m -v ./internal/panel
+go test -mod=readonly -run 'TestNavigationPageWork|TestNewestEventPageUsesOnlyOrderedIndex|TestTimelinePlans' -v ./internal/panel
+go test -mod=readonly -run '^ -benchtime 5x -benchmem -timeout 30m -v ./internal/panel
+go test -mod=readonly -run '^$' -bench BenchmarkCommitBackfill -benchtime 3x ./internal/commitindex
+```
+
+For noisy timing comparisons, increase the iteration counts. Keep the Go
+toolchain, platform, input distributions and storage devices fixed. -bench BenchmarkLargePanel -benchtime 5x -benchmem -timeout 30m -v ./internal/panel
 go test -mod=readonly -run '^$' -bench BenchmarkCommitBackfill -benchtime 3x ./internal/commitindex
 ```
 

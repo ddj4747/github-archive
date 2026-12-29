@@ -120,6 +120,49 @@ func applyPanelSchema(ctx context.Context, conn *sql.Conn) error {
 	return nil
 }
 
+// The event index covers the summary and reporting projections without
+// loading the much larger JSON payloads. Retire only indexes whose keys
+// are now prefixes of other indexes, including the evidence primary key.
+func applyReportSchema(ctx context.Context, conn *sql.Conn) error {
+	var ready bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive_metadata WHERE name='report_indexes_v1')`).Scan(&ready); err != nil || ready {
+		return err
+	}
+	for _, q := range []string{
+		`DROP INDEX IF EXISTS activity_events_by_type`,
+		`DROP INDEX IF EXISTS activity_events_by_actor`,
+		`DROP INDEX IF EXISTS activity_events_by_repo`,
+		`DROP INDEX IF EXISTS activity_events_by_time`,
+		`DROP INDEX IF EXISTS commit_user_evidence_commit`,
+		`CREATE INDEX IF NOT EXISTS event_summary_time ON activity_events(julianday(at) DESC,event_id DESC,scope,event_type,login,repo_owner,repo_name,at)`,
+		// Record only the timestamp and author row id. Author evidence can
+		// arrive from Git or a late event, before or after the committer.
+		// A repeated author at the same instant contributes just once.
+		`CREATE TABLE IF NOT EXISTS panel_author_time(committed REAL,author_id INTEGER,PRIMARY KEY(committed,author_id)) WITHOUT ROWID`,
+		`INSERT OR IGNORE INTO panel_author_time
+			SELECT julianday(k.at),a.rowid FROM commit_user_evidence k
+			CROSS JOIN commit_user_evidence a ON a.owner=k.owner AND a.name=k.name AND a.sha=k.sha AND a.role='author'
+			WHERE k.role='committer' AND julianday(k.at) IS NOT NULL`,
+		`CREATE TRIGGER IF NOT EXISTS panel_committer_insert AFTER INSERT ON commit_user_evidence
+			WHEN NEW.role='committer' AND julianday(NEW.at) IS NOT NULL BEGIN
+				INSERT INTO panel_author_time SELECT julianday(NEW.at),rowid FROM commit_user_evidence
+					WHERE owner=NEW.owner AND name=NEW.name AND sha=NEW.sha AND role='author'
+					ON CONFLICT DO NOTHING;
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS panel_author_insert AFTER INSERT ON commit_user_evidence WHEN NEW.role='author' BEGIN
+				INSERT INTO panel_author_time SELECT julianday(at),NEW.rowid FROM commit_user_evidence
+					WHERE owner=NEW.owner AND name=NEW.name AND sha=NEW.sha AND role='committer' AND julianday(at) IS NOT NULL
+					ON CONFLICT DO NOTHING;
+		END`,
+		`INSERT INTO archive_metadata(name) VALUES('report_indexes_v1')`,
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("build report indexes: %w", err)
+		}
+	}
+	return nil
+}
+
 // Historical rows have no observation. A matching push must identify both
 // endpoints and the ref. A later delivery can replace a tip date or supply an
 // earlier matching event. Never write these derived times to ref_observations.

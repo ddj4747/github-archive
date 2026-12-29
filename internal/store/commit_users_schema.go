@@ -22,7 +22,6 @@ func applyCommitUserSchema(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS commit_user_queue_ready ON commit_user_queue(state,retry_at)`,
 		`CREATE TABLE IF NOT EXISTS commit_user_commits(owner TEXT COLLATE NOCASE,name TEXT COLLATE NOCASE,sha TEXT,subject TEXT NOT NULL,PRIMARY KEY(owner,name,sha))`,
 		`CREATE TABLE IF NOT EXISTS commit_user_evidence(owner TEXT COLLATE NOCASE,name TEXT COLLATE NOCASE,sha TEXT,role TEXT,person TEXT,email TEXT,at TEXT,source TEXT,event_id TEXT,subject TEXT,PRIMARY KEY(owner,name,sha,role,person,email,source,event_id))`,
-		`CREATE INDEX IF NOT EXISTS commit_user_evidence_commit ON commit_user_evidence(owner,name,sha)`,
 		// Lists identities in id order and covers the search columns without reading commit subjects.
 		`CREATE INDEX IF NOT EXISTS commit_user_evidence_identity ON commit_user_evidence(email,person,owner,name)`,
 		// Commit-date windows for panel statistics; one row per commit role.
@@ -63,6 +62,9 @@ func applyCommitUserSchema(db *sql.DB) error {
 		}
 	}
 	if err := applyPanelSchema(ctx, tx); err != nil {
+		return err
+	}
+	if err := applyReportSchema(ctx, tx); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `COMMIT`)

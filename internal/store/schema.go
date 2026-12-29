@@ -10,10 +10,6 @@ import (
 func Apply(db *sql.DB) error {
 	statements := []string{
 		`CREATE TABLE IF NOT EXISTS activity_events (scope TEXT NOT NULL, event_id TEXT NOT NULL, event_type TEXT NOT NULL, login TEXT NOT NULL, repo_owner TEXT NOT NULL, repo_name TEXT NOT NULL, at TEXT NOT NULL, raw TEXT NOT NULL, PRIMARY KEY(scope, event_id))`,
-		`CREATE INDEX IF NOT EXISTS activity_events_by_type ON activity_events(event_type)`,
-		`CREATE INDEX IF NOT EXISTS activity_events_by_time ON activity_events(julianday(at),event_id,scope)`,
-		`CREATE INDEX IF NOT EXISTS activity_events_by_actor ON activity_events(login COLLATE NOCASE)`,
-		`CREATE INDEX IF NOT EXISTS activity_events_by_repo ON activity_events(repo_owner COLLATE NOCASE,repo_name COLLATE NOCASE)`,
 		`CREATE TABLE IF NOT EXISTS ref_changes (owner TEXT NOT NULL, name TEXT NOT NULL, ref_name TEXT NOT NULL, old_sha TEXT NOT NULL, new_sha TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(owner, name, ref_name, old_sha, new_sha))`,
 		`CREATE INDEX IF NOT EXISTS ref_changes_rewrites_before ON ref_changes(owner COLLATE NOCASE,name COLLATE NOCASE,old_sha) WHERE kind IN ('force_push','delete')`,
 		`CREATE INDEX IF NOT EXISTS ref_changes_rewrites_after ON ref_changes(owner COLLATE NOCASE,name COLLATE NOCASE,new_sha) WHERE kind IN ('force_push','delete')`,

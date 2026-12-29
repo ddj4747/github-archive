@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
@@ -106,19 +107,40 @@ func timelineSelect(index string) string {
 
 const refTieOrder = "c.owner,c.name,c.ref_name,c.old_sha,c.new_sha"
 
-func refQuery(r *http.Request) (string, []any, error) {
+type refListing struct {
+	index, where, timeOrder string
+	args                    []any
+	needsChange             bool
+}
+
+func (q refListing) sql() string {
+	from := refSelect
+	if q.index != "" {
+		from = timelineSelect(q.index)
+	}
+	return from + q.where + " ORDER BY " + q.order()
+}
+
+func (q refListing) order() string {
+	if q.timeOrder == "" {
+		return refTieOrder
+	}
+	return q.timeOrder + ", " + refTieOrder
+}
+
+func refQuery(r *http.Request) (refListing, error) {
 	values := r.URL.Query()
 	dates, err := parseActivityDates(values)
 	if err != nil {
-		return "", nil, err
+		return refListing{}, err
 	}
 	args := []any{}
 	repo := strings.TrimSpace(values.Get("repository"))
 	byDate := values.Get("sort") != "" || dates.from != "" || dates.before != ""
 	byRepo := values.Get("owner") != "" || strings.Contains(repo, "/") || (repo == "" && strings.Contains(values.Get("name"), "/"))
-	q := refSelect
+	index := ""
 	if byDate && !byRepo {
-		index := "ref_time"
+		index = "ref_time"
 		switch values.Get("kind") {
 		case "rewrites":
 			index = "ref_rewrite_time"
@@ -126,9 +148,8 @@ func refQuery(r *http.Request) (string, []any, error) {
 		default:
 			index = "ref_kind_time"
 		}
-		q = timelineSelect(index)
 	}
-	q += " WHERE 1=1"
+	q := " WHERE 1=1"
 	for _, key := range []string{"owner", "name", "kind"} {
 		if v := values.Get(key); v != "" {
 			if key == "name" && strings.Contains(v, "/") && repo == "" {
@@ -170,12 +191,12 @@ func refQuery(r *http.Request) (string, []any, error) {
 		// undated rows still have to match the repository, ref and kind.
 		clause = " AND (" + refClock + " IS NULL OR (" + strings.TrimPrefix(clause, " AND ") + "))"
 	}
-	order := refTieOrder
+	order := ""
 	if byDate {
 		order = "julianday(" + refClock + ") " + dates.direction + " NULLS LAST, " +
-			"CASE WHEN " + refClock + " IS NULL THEN t.change_id END " + dates.direction + ", " + order
+			"CASE WHEN " + refClock + " IS NULL THEN t.change_id END " + dates.direction
 	}
-	return q + clause + " ORDER BY " + order, args, nil
+	return refListing{index: index, where: q + clause, timeOrder: order, args: args, needsChange: byRepo || repo != "" || values.Get("name") != "" || values.Get("ref") != ""}, nil
 }
 func scanEvent(rows *sql.Rows) (eventRow, error) {
 	var e eventRow
@@ -234,40 +255,92 @@ func (p *Server) refs(w http.ResponseWriter, r *http.Request) {
 	if !onlyGet(w, r) {
 		return
 	}
-	q, a, err := refQuery(r)
+	q, err := refQuery(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	p.refPage(w, r, q)
+}
+
+// Skip deep offsets in the narrow time index. Include one neighbor on each
+// side to detect ties crossing the page. A boundary tie requires the original
+// query so that the full binary ref identity decides which rows belong.
+func (q refListing) pageIDs(ctx context.Context, tx *sql.Tx, limit, offset int) ([]int64, bool, error) {
+	query := `SELECT t.change_id,julianday(t.at) FROM ref_timeline t INDEXED BY ` + q.index + q.where +
+		" ORDER BY " + q.timeOrder + ` LIMIT ? OFFSET ?`
+	ids := make([]int64, 0, limit+2)
+	var prev sql.NullFloat64
+	tied := false
+	err := eachRow(ctx, tx, query, append(q.args, limit+2, offset-1), func(rows *sql.Rows) error {
+		var id int64
+		var at sql.NullFloat64
+		if err := rows.Scan(&id, &at); err != nil {
+			return err
+		}
+		if (len(ids) == 1 || len(ids) == limit+1) && prev == at {
+			tied = true
+		}
+		ids = append(ids, id)
+		prev = at
+		return nil
+	})
+	if len(ids) <= 1 || tied || err != nil {
+		return nil, tied, err
+	}
+	return ids[1:min(len(ids), limit+1)], false, nil
+}
+
+func (p *Server) refPage(w http.ResponseWriter, r *http.Request, q refListing) {
 	l, o := paging(r)
-	a = append(a, l+1, o)
-	rows, err := p.db.QueryContext(r.Context(), q+` LIMIT ? OFFSET ?`, a...)
+	items, err := p.readRefPage(r.Context(), q, l+1, o)
 	if err != nil {
 		http.Error(w, "archive query failed", 500)
 		return
 	}
-	defer rows.Close()
-	items := []refRow{}
-	for rows.Next() {
-		e, err := scanRef(rows)
-		if err != nil {
-			http.Error(w, "archive query failed", 500)
-			return
-		}
-		items = append(items, e)
-	}
-	if rows.Err() != nil {
-		http.Error(w, "archive query failed", 500)
-		return
-	}
-	more := len(items) > l
-	if more {
-		items = items[:l]
-	}
 	jsonReply(w, struct {
 		Items   []refRow `json:"items"`
 		HasMore bool     `json:"has_more"`
-	}{items, more})
+	}{items[:min(l, len(items))], len(items) > l})
+}
+
+func (p *Server) readRefPage(ctx context.Context, q refListing, limit, offset int) ([]refRow, error) {
+	query, args := q.sql()+` LIMIT ? OFFSET ?`, append(q.args[:len(q.args):len(q.args)], limit, offset)
+	var db rowQuerier = p.db
+	if q.needsChange && q.index != "" {
+		// Substring or unqualified name filters may walk the whole timeline.
+		db = p.searchDB
+	}
+	if offset >= 256 && q.index != "" && !q.needsChange {
+		// Pin the snapshot while changing from index keys to full records.
+		tx, err := p.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		db = tx
+		ids, tied, err := q.pageIDs(ctx, tx, limit, offset)
+		if err != nil {
+			return nil, err
+		}
+		if !tied {
+			if len(ids) == 0 {
+				return []refRow{}, nil
+			}
+			encoded, _ := json.Marshal(ids)
+			query = refSelect + ` WHERE t.change_id IN (SELECT value FROM json_each(?)) ORDER BY ` + q.order()
+			args = []any{string(encoded)}
+		}
+	}
+	items := make([]refRow, 0, limit)
+	err := eachRow(ctx, db, query, args, func(rows *sql.Rows) error {
+		item, err := scanRef(rows)
+		if err == nil {
+			items = append(items, item)
+		}
+		return err
+	})
+	return items, err
 }
 
 func csvSafe(s string) string {
@@ -296,7 +369,9 @@ func (p *Server) export(w http.ResponseWriter, r *http.Request, events bool) {
 		q, args, err = eventQuery(r, false)
 		label = "events"
 	} else {
-		q, args, err = refQuery(r)
+		var listing refListing
+		listing, err = refQuery(r)
+		q, args = listing.sql(), listing.args
 	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

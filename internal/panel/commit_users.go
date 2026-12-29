@@ -18,7 +18,7 @@ func (p *Server) commitUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, offset := paging(r)
-	db := p.reports
+	db := p.identities
 	if search != "" {
 		db = p.searchDB
 	}

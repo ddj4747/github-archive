@@ -2,11 +2,49 @@ package panel
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestReportDistinctIdentitiesAndBoundaries(t *testing.T) {
+	p, _ := credentialPanel(t)
+	now := time.Date(2026, 1, 3, 21, 0, 0, 0, time.UTC)
+	_, err := p.db.Exec(`INSERT INTO commit_user_evidence VALUES
+		('O','R','shared','committer','c','c','2026-01-03T18:30:00Z','git','',''),
+		('O','R','shared','author','name','author','2020-03-01','git','',''),
+		('o','fork','shared','author','alias','author','2019-03-01','git','',''),
+		('o','fork','shared','committer','c','c','2026-01-03T18:30:00Z','git','',''),
+		('o','r','future','committer','c','c','2026-01-03T21:00:00.001Z','git','','');
+		INSERT INTO activity_events VALUES
+		('s1','a','PushEvent','Actor','o','r','2026-01-03T21:00:00Z','{}'),
+		('s2','a','PushEvent','actor','O','R','2026-01-03T21:00:00Z','{}'),
+		('s1','old','PushEvent','','o','r','2026-01-02T21:00:00Z','{}')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 15 {
+		name := fmt.Sprintf("name%02d", i)
+		if _, err := p.db.Exec(`INSERT INTO activity_events VALUES('s',?1,'WatchEvent',?1,'o',?1,'2026-01-03T20:00:00Z','{}')`, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := p.computeStatistics(t.Context(), "24h", statRanges["24h"], 330, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Heatmap[0][0] != 1 || s.Summary["commits_day"] != 1 || s.Summary["events_day"] != 17 || s.Summary["events_hour"] != 16 || s.Summary["active_people"] != 16 || s.Summary["active_repositories"] != 17 {
+		t.Fatalf("unexpected distinct or time window counts %+v, Sunday midnight %d", s.Summary, s.Heatmap[0][0])
+	}
+	if len(s.TopAuthors) != 1 || s.TopAuthors[0] != (statAuthor{Name: "alias", Email: "author", Commits: 1}) {
+		t.Fatalf("author aggregation %+v", s.TopAuthors)
+	}
+	if len(s.TopActors) != 10 || len(s.TopRepositories) != 10 || s.TopRepositories[0] != (statRepository{Owner: "O", Name: "R", Events: 1, Commits: 1}) || s.TopRepositories[1].Name != "fork" || s.TopRepositories[9].Name != "name07" {
+		t.Fatalf("ranking %+v %+v", s.TopActors, s.TopRepositories)
+	}
+}
 
 func TestStatisticsSummarizesRecentActivity(t *testing.T) {
 	root := t.TempDir()

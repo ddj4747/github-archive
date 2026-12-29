@@ -30,7 +30,8 @@ type Server struct {
 	configPath, root string
 	config           config.Loader
 	db               *sql.DB
-	reports          *sql.DB
+	identities       *sql.DB
+	reports          [3]*sql.DB
 	exports          *sql.DB
 	searchDB         *sql.DB
 	credentialDB     *sql.DB
@@ -124,20 +125,19 @@ func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) 
 		return nil, err
 	}
 	p.root = c.DataRoot
-	// Each handle owns one WAL connection with its own pragmas. A client
-	// streaming a large export or searching payloads cannot block navigation.
-	for _, handle := range []**sql.DB{&p.db, &p.reports, &p.exports, &p.searchDB} {
+	// Configure each physical connection, including replacements after a
+	// cancellation. Keep navigation independent of exports and searches.
+	for _, handle := range []**sql.DB{&p.db, &p.identities, &p.exports, &p.searchDB, &p.reports[0], &p.reports[1], &p.reports[2]} {
+		options := "?_busy_timeout=5000&_pragma=cache_size(-16384)"
+
+		if handle != &p.db {
+			options += "&_query_only=1"
+		}
 		sqlite.StrictPragmas(true)
-		*handle, err = sql.Open("sqlite", filepath.Join(c.DatabaseRoot, "archive.sqlite"))
+		*handle, err = sql.Open("sqlite", filepath.Join(c.DatabaseRoot, "archive.sqlite")+options)
 		if err == nil {
 			(*handle).SetMaxOpenConns(1)
-			_, err = (*handle).Exec(`PRAGMA busy_timeout=5000; PRAGMA cache_size=-16384`)
-		}
-		if err == nil && handle == &p.reports {
-			_, err = (*handle).Exec(`PRAGMA cache_size=-65536`)
-		}
-		if err == nil && handle != &p.db {
-			_, err = (*handle).Exec(`PRAGMA query_only=ON`)
+			err = (*handle).Ping()
 		}
 		if err != nil {
 			p.Close()
@@ -212,7 +212,7 @@ func (p *Server) Close() error {
 		<-p.friendsDone
 	}
 	var err error
-	for _, db := range []*sql.DB{p.db, p.reports, p.exports, p.searchDB, p.credentialDB} {
+	for _, db := range []*sql.DB{p.db, p.identities, p.exports, p.searchDB, p.credentialDB, p.reports[0], p.reports[1], p.reports[2]} {
 		if db != nil {
 			err = errors.Join(err, db.Close())
 		}
