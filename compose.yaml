@@ -9,11 +9,17 @@ services:
     init: true
     environment:
       - GITHUB_TOKEN
-    volumes:
+      - ARCHIVE_DATABASE_ROOT=${ARCHIVE_DATABASE_DIR:+/workspace/database}
+    volumes: &archive_volumes
       - ./archive-config:/workspace
       - type: bind
         source: ${ARCHIVE_DATA_DIR:-./data}
         target: /workspace/data
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ${ARCHIVE_DATABASE_DIR:-./database}
+        target: /workspace/database
         bind:
           create_host_path: true
     command: ["github-archive", "-config", "/workspace/config.yaml"]
@@ -26,13 +32,9 @@ services:
       args:
         GO_VERSION: ${GO_VERSION:-1.27.4}
     restart: unless-stopped
-    volumes:
-      - ./archive-config:/workspace
-      - type: bind
-        source: ${ARCHIVE_DATA_DIR:-./data}
-        target: /workspace/data
-        bind:
-          create_host_path: true
+    environment:
+      - ARCHIVE_DATABASE_ROOT=${ARCHIVE_DATABASE_DIR:+/workspace/database}
+    volumes: *archive_volumes
     command: ["github-archive-panel", "-docker", "-listen", "0.0.0.0:8765", "-config", "/workspace/config.yaml"]
     ports:
       - "127.0.0.1:8765:8765"

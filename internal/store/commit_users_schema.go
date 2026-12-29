@@ -40,15 +40,30 @@ func applyCommitUserSchema(db *sql.DB) error {
 		`CREATE TRIGGER IF NOT EXISTS commit_user_discovered_enqueue AFTER INSERT ON discovered_repositories BEGIN
 			INSERT INTO commit_user_queue(owner,name) VALUES(NEW.owner,NEW.name) ON CONFLICT(owner,name) DO UPDATE SET generation=generation+1,state=CASE WHEN state='running' THEN state ELSE 'pending' END,retry_at=0;
 		END`,
-		`INSERT OR IGNORE INTO commit_user_queue(owner,name) SELECT repo_owner,repo_name FROM activity_events WHERE repo_owner<>'' AND repo_name<>'' AND NOT EXISTS(SELECT 1 FROM archive_metadata WHERE name='commit_users_v1')`,
-		`INSERT OR IGNORE INTO commit_user_queue(owner,name) SELECT owner,name FROM ref_changes WHERE NOT EXISTS(SELECT 1 FROM archive_metadata WHERE name='commit_users_v1')`,
-		`INSERT OR IGNORE INTO commit_user_queue(owner,name) SELECT owner,name FROM discovered_repositories WHERE NOT EXISTS(SELECT 1 FROM archive_metadata WHERE name='commit_users_v1')`,
-		`INSERT OR IGNORE INTO commit_user_pushes(owner,name,event_id,login,at,before_sha,head_sha,raw) SELECT repo_owner,repo_name,event_id,login,at,'','',raw FROM activity_events WHERE event_type='PushEvent' AND repo_owner<>'' AND repo_name<>'' AND NOT EXISTS(SELECT 1 FROM archive_metadata WHERE name='commit_users_v1') ORDER BY rowid`,
-		`INSERT OR IGNORE INTO archive_metadata(name) VALUES('commit_users_v1')`,
 	} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return err
 		}
+	}
+	var seeded bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive_metadata WHERE name='commit_users_v1')`).Scan(&seeded); err != nil {
+		return err
+	}
+	if !seeded {
+		for _, q := range []string{
+			`INSERT OR IGNORE INTO commit_user_queue(owner,name) SELECT repo_owner,repo_name FROM activity_events WHERE repo_owner<>'' AND repo_name<>''`,
+			`INSERT OR IGNORE INTO commit_user_queue(owner,name) SELECT owner,name FROM ref_changes`,
+			`INSERT OR IGNORE INTO commit_user_queue(owner,name) SELECT owner,name FROM discovered_repositories`,
+			`INSERT OR IGNORE INTO commit_user_pushes(owner,name,event_id,login,at,before_sha,head_sha,raw) SELECT repo_owner,repo_name,event_id,login,at,'','',raw FROM activity_events WHERE event_type='PushEvent' AND repo_owner<>'' AND repo_name<>'' ORDER BY rowid`,
+			`INSERT OR IGNORE INTO archive_metadata(name) VALUES('commit_users_v1')`,
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+	}
+	if err := applyPanelSchema(ctx, tx); err != nil {
+		return err
 	}
 	_, err = tx.ExecContext(ctx, `COMMIT`)
 	return err

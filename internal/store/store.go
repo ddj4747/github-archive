@@ -25,6 +25,24 @@ type queryer interface {
 	QueryRow(string, ...any) *sql.Row
 }
 
+// OpenArchive keeps mirrors and logs under dataRoot. Never silently start an
+// empty database over an existing archive after a storage setting changes.
+func OpenArchive(dataRoot, databaseRoot string) (*Store, error) {
+	if dataRoot != databaseRoot {
+		if _, err := os.Stat(filepath.Join(databaseRoot, "archive.sqlite")); os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(dataRoot, "archive.sqlite")); err == nil {
+				return nil, errors.New("archive.sqlite still exists in data_root: stop both services and copy both SQLite databases and their sidecars to database_root before restarting")
+			} else if !os.IsNotExist(err) {
+				return nil, err
+			}
+		}
+		if err := os.MkdirAll(dataRoot, 0700); err != nil {
+			return nil, err
+		}
+	}
+	return Open(databaseRoot)
+}
+
 func Open(root string) (*Store, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
@@ -33,7 +51,15 @@ func Open(root string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = Apply(db); err != nil {
+	// The first upgrade builds indexes under a single writer lock. Allow
+	// the other service to finish the migration when both start together.
+	if _, err = db.Exec("PRAGMA busy_timeout=120000"); err == nil {
+		err = Apply(db)
+	}
+	if err == nil {
+		_, err = db.Exec("PRAGMA busy_timeout=5000")
+	}
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize archive schema: %w", err)
 	}

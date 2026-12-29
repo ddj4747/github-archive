@@ -28,7 +28,11 @@ var assets embed.FS
 
 type Server struct {
 	configPath, root string
+	config           config.Loader
 	db               *sql.DB
+	reports          *sql.DB
+	exports          *sql.DB
+	searchDB         *sql.DB
 	credentialDB     *sql.DB
 	mu               sync.Mutex
 	handler          http.Handler
@@ -58,6 +62,7 @@ type configView struct {
 	TokenEnv     string       `json:"token_env"`
 	PollInterval string       `json:"poll_interval"`
 	DataRoot     string       `json:"data_root"`
+	DatabaseRoot string       `json:"database_root"`
 	Repositories []repository `json:"repositories"`
 	Users        []user       `json:"users"`
 }
@@ -106,33 +111,44 @@ func ValidateTrustedOrigin(origin string) error {
 }
 
 func open(path string, allowBridge bool, trustedOrigin string) (*Server, error) {
-	c, err := config.LoadForEditing(path)
+	p := &Server{configPath: path, allowBridge: allowBridge, trustedOrigin: trustedOrigin}
+	c, err := p.config.Load(path)
 	if err != nil {
 		return nil, err
 	}
-	s, err := store.Open(c.DataRoot)
+	s, err := store.OpenArchive(c.DataRoot, c.DatabaseRoot)
 	if err != nil {
 		return nil, err
 	}
 	if err = s.Close(); err != nil {
 		return nil, err
 	}
-	sqlite.StrictPragmas(true)
-	db, err := sql.Open("sqlite", filepath.Join(c.DataRoot, "archive.sqlite"))
+	p.root = c.DataRoot
+	// Each handle owns one WAL connection with its own pragmas. A client
+	// streaming a large export or searching payloads cannot block navigation.
+	for _, handle := range []**sql.DB{&p.db, &p.reports, &p.exports, &p.searchDB} {
+		sqlite.StrictPragmas(true)
+		*handle, err = sql.Open("sqlite", filepath.Join(c.DatabaseRoot, "archive.sqlite"))
+		if err == nil {
+			(*handle).SetMaxOpenConns(1)
+			_, err = (*handle).Exec(`PRAGMA busy_timeout=5000; PRAGMA cache_size=-16384`)
+		}
+		if err == nil && handle == &p.reports {
+			_, err = (*handle).Exec(`PRAGMA cache_size=-65536`)
+		}
+		if err == nil && handle != &p.db {
+			_, err = (*handle).Exec(`PRAGMA query_only=ON`)
+		}
+		if err != nil {
+			p.Close()
+			return nil, err
+		}
+	}
+	p.credentialDB, err = store.OpenCredentialDB(c.DatabaseRoot)
 	if err != nil {
+		p.Close()
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
-		db.Close()
-		return nil, err
-	}
-	credentialDB, err := store.OpenCredentialDB(c.DataRoot)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	p := &Server{configPath: path, root: c.DataRoot, db: db, credentialDB: credentialDB, allowBridge: allowBridge, trustedOrigin: trustedOrigin}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/config", p.configHandler)
 	mux.HandleFunc("/api/credentials", p.credentials)
@@ -195,9 +211,11 @@ func (p *Server) Close() error {
 		<-p.refIndexDone
 		<-p.friendsDone
 	}
-	err := p.db.Close()
-	if p.credentialDB != nil {
-		err = errors.Join(err, p.credentialDB.Close())
+	var err error
+	for _, db := range []*sql.DB{p.db, p.reports, p.exports, p.searchDB, p.credentialDB} {
+		if db != nil {
+			err = errors.Join(err, db.Close())
+		}
 	}
 	return err
 }
@@ -264,43 +282,18 @@ func onlyGet(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func view(c config.Config) configView {
-	v := configView{TokenEnv: c.TokenEnv, PollInterval: c.PollInterval.String(), DataRoot: c.DataRoot, Repositories: []repository{}, Users: []user{}}
+func (p *Server) configView() (configView, error) {
+	c, err := p.config.Load(p.configPath)
+	if err != nil {
+		return configView{}, err
+	}
+	v := configView{TokenEnv: c.TokenEnv, PollInterval: c.PollInterval.String(), DataRoot: c.DataRoot, DatabaseRoot: c.DatabaseRoot, Repositories: []repository{}, Users: []user{}}
 	for _, r := range c.Repositories {
-		v.Repositories = append(v.Repositories, repository{r.Owner, r.Name, ""})
+		v.Repositories = append(v.Repositories, repository{r.Owner, r.Name, c.ExplicitIntervals[r.Owner+"/"+r.Name]})
 	}
 	for _, u := range c.Users {
 		exclusions := append([]string{}, u.ExcludeRepositories...)
-		v.Users = append(v.Users, user{u.Login, "", u.DiscoverRepositories, u.AuthenticatedEvents, u.AutoAdded, u.AutoAddedDepth, exclusions})
-	}
-	return v
-}
-func (p *Server) configView() (configView, error) {
-	c, err := config.LoadForEditing(p.configPath)
-	if err != nil {
-		return configView{}, err
-	}
-	b, err := os.ReadFile(p.configPath)
-	if err != nil {
-		return configView{}, err
-	}
-	var raw struct {
-		Repositories []repository `yaml:"repositories"`
-		Users        []user       `yaml:"users"`
-	}
-	if err = yaml.Unmarshal(b, &raw); err != nil {
-		return configView{}, err
-	}
-	v := view(c)
-	for i := range v.Repositories {
-		if i < len(raw.Repositories) {
-			v.Repositories[i].PollInterval = raw.Repositories[i].PollInterval
-		}
-	}
-	for i := range v.Users {
-		if i < len(raw.Users) {
-			v.Users[i].PollInterval = raw.Users[i].PollInterval
-		}
+		v.Users = append(v.Users, user{u.Login, c.ExplicitIntervals[u.Login], u.DiscoverRepositories, u.AuthenticatedEvents, u.AutoAdded, u.AutoAddedDepth, exclusions})
 	}
 	return v, nil
 }

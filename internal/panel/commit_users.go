@@ -18,7 +18,11 @@ func (p *Server) commitUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, offset := paging(r)
-	page, err := store.QueryCommitUsers(r.Context(), p.db, search, kind, limit, offset)
+	db := p.reports
+	if search != "" {
+		db = p.searchDB
+	}
+	page, err := store.QueryCommitUsers(r.Context(), db, search, kind, limit, offset)
 	if err != nil {
 		http.Error(w, "cannot read commit users", http.StatusInternalServerError)
 		return

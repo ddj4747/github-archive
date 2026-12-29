@@ -24,7 +24,8 @@ func TestPanelTargetEditsReloadRunningArchiver(t *testing.T) {
 	t.Setenv("PANEL_INTEGRATION_TOKEN", "test-token")
 	root := t.TempDir()
 	path := filepath.Join(root, "config.yaml")
-	content := fmt.Sprintf("token_env: PANEL_INTEGRATION_TOKEN\ndata_root: '%s'\nusers:\n  - login: alice\n", filepath.ToSlash(filepath.Join(root, "data")))
+	history, databases := filepath.Join(root, "history"), filepath.Join(root, "database")
+	content := fmt.Sprintf("token_env: PANEL_INTEGRATION_TOKEN\ndata_root: '%s'\ndatabase_root: '%s'\nusers:\n  - login: alice\n", filepath.ToSlash(history), filepath.ToSlash(databases))
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +34,10 @@ func TestPanelTargetEditsReloadRunningArchiver(t *testing.T) {
 	reloadInterval = 20 * time.Millisecond
 	started := make(chan []model.User, 3)
 	var active atomic.Int32
-	runLoop = func(ctx context.Context, _ string, _ []model.Repository, users []model.User, _ string, _ *store.Store, _ *github.Client) error {
+	runLoop = func(ctx context.Context, dataRoot string, _ []model.Repository, users []model.User, _ string, _ *store.Store, _ *github.Client) error {
+		if dataRoot != history {
+			t.Errorf("collector history root = %q", dataRoot)
+		}
 		if active.Add(1) != 1 {
 			t.Error("polling loops overlap")
 		}
@@ -58,6 +62,14 @@ func TestPanelTargetEditsReloadRunningArchiver(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("initial loop did not start")
 	}
+	for _, name := range []string{"archive.sqlite", "credentials.sqlite"} {
+		if _, err := os.Stat(filepath.Join(databases, name)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(history, name)); !os.IsNotExist(err) {
+			t.Fatalf("database in history directory: %s", name)
+		}
+	}
 	p, err := panel.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +87,10 @@ func TestPanelTargetEditsReloadRunningArchiver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cfg["database_root"] != databases || cfg["data_root"] != history {
+		t.Fatal("panel and collector roots differ")
+	}
+	cfg["database_root"] = "ignored"
 	cfg["users"] = append(cfg["users"].([]any), map[string]any{"login": "bob", "poll_interval": "", "discover_repositories": true, "authenticated_events": false, "exclude_repositories": []string{}})
 	body, err := json.Marshal(cfg)
 	if err != nil {

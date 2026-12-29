@@ -1,6 +1,8 @@
 token_env: GITHUB_TOKEN
 poll_interval: 1m
 data_root: data
+# Optional SSD directory for both SQLite databases. Defaults to data_root.
+# database_root: C:/GitHub Archive/database
 repositories:
   - owner: octocat
     name: Hello-World

@@ -76,8 +76,9 @@ type statistics struct {
 }
 
 type statisticsCache struct {
-	mu      sync.Mutex
-	entries map[string]statisticsEntry
+	mu       sync.Mutex
+	entries  map[string]statisticsEntry
+	building map[string]chan struct{}
 }
 type statisticsEntry struct {
 	at   time.Time
@@ -106,31 +107,62 @@ func (p *Server) statistics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	key := name + "/" + strconv.Itoa(tz)
-	now := time.Now().UTC()
-	p.statCache.mu.Lock()
-	cached, hit := p.statCache.entries[key]
-	p.statCache.mu.Unlock()
-	if !hit || now.Sub(cached.at) >= statisticsTTL {
-		result, err := p.computeStatistics(r.Context(), name, rng, tz, now)
-		if err != nil {
-			http.Error(w, "cannot compute statistics", http.StatusInternalServerError)
+	p.statCache.serve(w, r, key, statisticsTTL, "cannot compute statistics", func(now time.Time) (any, error) {
+		return p.computeStatistics(r.Context(), name, rng, tz, now)
+	})
+}
+
+// Share one computation per report and range. A canceled producer releases
+// waiters to retry with their own contexts. Unrelated keys never wait on I/O.
+func (cache *statisticsCache) serve(w http.ResponseWriter, r *http.Request, key string, ttl time.Duration, message string, build func(time.Time) (any, error)) {
+	for {
+		now := time.Now().UTC()
+		cache.mu.Lock()
+		if cached, ok := cache.entries[key]; ok && now.Sub(cached.at) < ttl {
+			cache.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(cached.body)
 			return
 		}
-		body, err := json.Marshal(result)
+		if pending := cache.building[key]; pending != nil {
+			cache.mu.Unlock()
+			select {
+			case <-pending:
+				continue
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if cache.building == nil {
+			cache.building = make(map[string]chan struct{})
+		}
+		done := make(chan struct{})
+		cache.building[key] = done
+		cache.mu.Unlock()
+
+		result, err := build(now)
+		var body []byte
+		if err == nil {
+			body, err = json.Marshal(result)
+		}
+		cache.mu.Lock()
+		if err == nil {
+			if cache.entries == nil || len(cache.entries) >= 64 {
+				cache.entries = make(map[string]statisticsEntry)
+			}
+			cache.entries[key] = statisticsEntry{at: now, body: body}
+		}
+		delete(cache.building, key)
+		close(done)
+		cache.mu.Unlock()
 		if err != nil {
-			http.Error(w, "cannot compute statistics", http.StatusInternalServerError)
+			http.Error(w, message, http.StatusInternalServerError)
 			return
 		}
-		cached = statisticsEntry{at: now, body: body}
-		p.statCache.mu.Lock()
-		if p.statCache.entries == nil {
-			p.statCache.entries = map[string]statisticsEntry{}
-		}
-		p.statCache.entries[key] = cached
-		p.statCache.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(cached.body)
 }
 
 func sqlTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
@@ -177,10 +209,11 @@ func (p *Server) computeStatistics(ctx context.Context, name string, rng statRan
 	const commitWindow = ` FROM commit_user_evidence WHERE role='committer' AND julianday(at)>=julianday(?1) AND julianday(at)<=julianday(?2)`
 	// The first mirror of a repository records every existing branch and tag as
 	// created; those are excluded so statistics show changes, not initial syncs.
-	const refFirstSeen = `WITH first_seen AS MATERIALIZED (SELECT owner,name,min(detected_at) AS at FROM ref_observations GROUP BY owner,name) `
-	const refWindow = ` FROM ref_observations o JOIN ref_changes c USING(owner,name,ref_name,old_sha,new_sha)
-		JOIN first_seen f ON f.owner=o.owner AND f.name=o.name
-		WHERE o.detected_at>=?1 AND o.detected_at<=?2 AND NOT (c.kind='create' AND julianday(o.detected_at)-julianday(f.at)<2.0/1440)`
+	const refWindow = ` FROM ref_timeline t INDEXED BY ref_time CROSS JOIN ref_changes c ON c.rowid=t.change_id
+		WHERE t.source='observation' AND julianday(t.at)>=julianday(?1) AND julianday(t.at)<=julianday(?2) AND
+		CASE WHEN t.kind='create' THEN julianday(t.at)-julianday((
+			SELECT min(f.detected_at) FROM ref_observations f WHERE f.owner=c.owner AND f.name=c.name
+		))>=2.0/1440 ELSE 1 END`
 	window := []any{from, until, bucketSec}
 	queries := []struct {
 		q     string
@@ -190,11 +223,11 @@ func (p *Server) computeStatistics(ctx context.Context, name string, rng statRan
 			func(s *statBucket, n, _ int) { s.Events = n }},
 		{`SELECT CAST((julianday(at)-julianday(?1))*86400/?3 AS INTEGER) AS b,count(DISTINCT sha),0` + commitWindow + ` GROUP BY b`,
 			func(s *statBucket, n, _ int) { s.Commits = n }},
-		{refFirstSeen + `SELECT CAST((julianday(o.detected_at)-julianday(?1))*86400/?3 AS INTEGER) AS b,count(*),sum(c.kind='force_push')` + refWindow + ` GROUP BY b`,
+		{`SELECT CAST((julianday(t.at)-julianday(?1))*86400/?3 AS INTEGER) AS b,count(*),sum(t.kind='force_push')` + refWindow + ` GROUP BY b`,
 			func(s *statBucket, n, forced int) { s.RefChanges, s.ForcePushes = n, forced }},
 	}
 	for _, query := range queries {
-		if err := eachRow(ctx, p.db, query.q, window, func(rows *sql.Rows) error { return bucketOf(rows, query.apply) }); err != nil {
+		if err := eachRow(ctx, p.reports, query.q, window, func(rows *sql.Rows) error { return bucketOf(rows, query.apply) }); err != nil {
 			return out, err
 		}
 	}
@@ -209,16 +242,16 @@ func (p *Server) computeStatistics(ctx context.Context, name string, rng statRan
 		{`SELECT count(DISTINCT CASE WHEN julianday(at)>=julianday(?3) THEN sha END),count(DISTINCT sha)` + commitWindow, []any{day, until, hour}, []any{&commitsHour, &commitsDay}},
 		{`SELECT count(DISTINCT CASE WHEN julianday(at)>=julianday(?3) THEN event_id END),count(DISTINCT event_id),
 			count(DISTINCT CASE WHEN julianday(at)>=julianday(?3) AND event_type='PushEvent' THEN event_id END)` + eventWindow, []any{day, until, hour}, []any{&eventsHour, &eventsDay, &pushesHour}},
-		{refFirstSeen + `SELECT COALESCE(sum(o.detected_at>=?3),0),count(*)` + refWindow, []any{day, until, hour}, []any{&refsHour, &refsDay}},
-		{refFirstSeen + `SELECT COALESCE(sum(c.kind='force_push'),0),COALESCE(sum(c.kind='delete'),0)` + refWindow, []any{from, until}, []any{&forced, &deleted}},
+		{`SELECT COALESCE(sum(julianday(t.at)>=julianday(?3)),0),count(*)` + refWindow, []any{day, until, hour}, []any{&refsHour, &refsDay}},
+		{`SELECT COALESCE(sum(t.kind='force_push'),0),COALESCE(sum(t.kind='delete'),0)` + refWindow, []any{from, until}, []any{&forced, &deleted}},
 		{`SELECT count(DISTINCT lower(login))` + eventWindow + ` AND login<>''`, []any{from, until}, []any{&people}},
 	} {
-		if err := p.db.QueryRowContext(ctx, q.sql, q.args...).Scan(q.dest...); err != nil {
+		if err := p.reports.QueryRowContext(ctx, q.sql, q.args...).Scan(q.dest...); err != nil {
 			return out, err
 		}
 	}
 
-	if err := eachRow(ctx, p.db, `SELECT event_type,count(DISTINCT event_id) AS n`+eventWindow+` GROUP BY event_type ORDER BY n DESC,event_type LIMIT 12`, []any{from, until}, func(rows *sql.Rows) error {
+	if err := eachRow(ctx, p.reports, `SELECT event_type,count(DISTINCT event_id) AS n`+eventWindow+` GROUP BY event_type ORDER BY n DESC,event_type LIMIT 12`, []any{from, until}, func(rows *sql.Rows) error {
 		var c statCount
 		err := rows.Scan(&c.Label, &c.Count)
 		out.EventTypes = append(out.EventTypes, c)
@@ -226,7 +259,7 @@ func (p *Server) computeStatistics(ctx context.Context, name string, rng statRan
 	}); err != nil {
 		return out, err
 	}
-	if err := eachRow(ctx, p.db, `SELECT min(login),count(DISTINCT event_id) AS n`+eventWindow+` AND login<>'' GROUP BY lower(login) ORDER BY n DESC,lower(login) LIMIT 10`, []any{from, until}, func(rows *sql.Rows) error {
+	if err := eachRow(ctx, p.reports, `SELECT min(login),count(DISTINCT event_id) AS n`+eventWindow+` AND login<>'' GROUP BY lower(login) ORDER BY n DESC,lower(login) LIMIT 10`, []any{from, until}, func(rows *sql.Rows) error {
 		var c statCount
 		err := rows.Scan(&c.Label, &c.Count)
 		out.TopActors = append(out.TopActors, c)
@@ -234,8 +267,8 @@ func (p *Server) computeStatistics(ctx context.Context, name string, rng statRan
 	}); err != nil {
 		return out, err
 	}
-	if err := eachRow(ctx, p.db, `SELECT min(a.person),a.email,count(DISTINCT a.sha) AS n FROM commit_user_evidence k
-		JOIN commit_user_evidence a ON a.owner=k.owner AND a.name=k.name AND a.sha=k.sha AND a.role='author'
+	if err := eachRow(ctx, p.reports, `SELECT min(a.person),a.email,count(DISTINCT a.sha) AS n FROM commit_user_evidence k
+		CROSS JOIN commit_user_evidence a ON a.owner=k.owner AND a.name=k.name AND a.sha=k.sha AND a.role='author'
 		WHERE k.role='committer' AND julianday(k.at)>=julianday(?1) AND julianday(k.at)<=julianday(?2)
 		GROUP BY a.email ORDER BY n DESC,a.email LIMIT 10`, []any{from, until}, func(rows *sql.Rows) error {
 		var a statAuthor
@@ -260,9 +293,9 @@ func (p *Server) computeStatistics(ctx context.Context, name string, rng statRan
 	}{
 		{`SELECT min(repo_owner),min(repo_name),count(DISTINCT event_id)` + eventWindow + ` AND repo_owner<>'' AND repo_name<>'' GROUP BY lower(repo_owner),lower(repo_name)`, func(r *statRepository, n int) { r.Events = n }},
 		{`SELECT min(owner),min(name),count(DISTINCT sha)` + commitWindow + ` GROUP BY lower(owner),lower(name)`, func(r *statRepository, n int) { r.Commits = n }},
-		{refFirstSeen + `SELECT min(o.owner),min(o.name),count(*)` + refWindow + ` GROUP BY lower(o.owner),lower(o.name)`, func(r *statRepository, n int) { r.RefChanges = n }},
+		{`SELECT min(c.owner),min(c.name),count(*)` + refWindow + ` GROUP BY lower(c.owner),lower(c.name)`, func(r *statRepository, n int) { r.RefChanges = n }},
 	} {
-		if err := eachRow(ctx, p.db, q.sql, []any{from, until}, func(rows *sql.Rows) error {
+		if err := eachRow(ctx, p.reports, q.sql, []any{from, until}, func(rows *sql.Rows) error {
 			var owner, name string
 			var n int
 			if err := rows.Scan(&owner, &name, &n); err != nil {
@@ -290,7 +323,7 @@ func (p *Server) computeStatistics(ctx context.Context, name string, rng statRan
 	if tz >= 0 {
 		shift = "+" + shift
 	}
-	if err := eachRow(ctx, p.db, `SELECT CAST(strftime('%w',at,?3) AS INTEGER),CAST(strftime('%H',at,?3) AS INTEGER),count(DISTINCT sha)`+commitWindow+` GROUP BY 1,2`, []any{from, until, shift}, func(rows *sql.Rows) error {
+	if err := eachRow(ctx, p.reports, `SELECT CAST(strftime('%w',at,?3) AS INTEGER),CAST(strftime('%H',at,?3) AS INTEGER),count(DISTINCT sha)`+commitWindow+` GROUP BY 1,2`, []any{from, until, shift}, func(rows *sql.Rows) error {
 		var weekday, hour, n int
 		if err := rows.Scan(&weekday, &hour, &n); err != nil {
 			return err
@@ -303,7 +336,7 @@ func (p *Server) computeStatistics(ctx context.Context, name string, rng statRan
 		return out, err
 	}
 
-	if err := eachRow(ctx, p.db, refSelect+` WHERE c.kind IN ('force_push','delete') ORDER BY julianday(`+refClock+`) DESC NULLS LAST,`+refTieOrder+` LIMIT 10`, nil, func(rows *sql.Rows) error {
+	if err := eachRow(ctx, p.reports, timelineSelect("ref_rewrite_time")+` WHERE t.kind IN ('force_push','delete') ORDER BY julianday(`+refClock+`) DESC NULLS LAST,`+refTieOrder+` LIMIT 10`, nil, func(rows *sql.Rows) error {
 		ref, err := scanRef(rows)
 		out.RecentRewrites = append(out.RecentRewrites, ref)
 		return err
@@ -312,7 +345,7 @@ func (p *Server) computeStatistics(ctx context.Context, name string, rng statRan
 	}
 
 	var oldest sql.NullString
-	if err := p.db.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(last_polled=''),0),
+	if err := p.reports.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(last_polled=''),0),
 		COALESCE(sum(last_polled<>'' AND julianday(last_polled)>=julianday(?1)),0),
 		COALESCE(sum(last_polled<>'' AND julianday(last_polled)>=julianday(?2)),0),
 		min(CASE WHEN last_polled<>'' THEN last_polled END) FROM discovered_repositories`, hour, day).
@@ -321,7 +354,7 @@ func (p *Server) computeStatistics(ctx context.Context, name string, rng statRan
 	}
 	out.Polling.Oldest = oldest.String
 	var raw string
-	if err := p.db.QueryRowContext(ctx, `SELECT cursor FROM poll_cursors WHERE feed=?`, store.ScheduleFeed).Scan(&raw); err == nil {
+	if err := p.reports.QueryRowContext(ctx, `SELECT cursor FROM poll_cursors WHERE feed=?`, store.ScheduleFeed).Scan(&raw); err == nil {
 		var plan store.Schedule
 		if json.Unmarshal([]byte(raw), &plan) == nil {
 			out.Polling.Schedule = &plan

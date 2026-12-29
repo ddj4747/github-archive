@@ -32,7 +32,7 @@ type runtimeState struct {
 }
 
 func prepare(cfg config.Config, token string) (*runtimeState, error) {
-	db, err := store.Open(cfg.DataRoot)
+	db, err := store.OpenArchive(cfg.DataRoot, cfg.DatabaseRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +79,8 @@ func (s *runtimeState) start(ctx context.Context) (context.CancelFunc, <-chan er
 }
 
 func Run(ctx context.Context, configPath string) error {
-	cfg, err := config.Load(configPath)
+	var loader config.Loader
+	cfg, err := loader.Load(configPath)
 	if err != nil {
 		return err
 	}
@@ -121,7 +122,7 @@ func Run(ctx context.Context, configPath string) error {
 				fmt.Fprintln(os.Stderr, "worker heartbeat could not be recorded")
 			}
 		case <-ticker.C:
-			nextConfig, err := config.Load(configPath)
+			nextConfig, err := loader.Load(configPath)
 			if err != nil {
 				if !invalidReported {
 					fmt.Fprintln(os.Stderr, "configuration reload failed; continuing with previous configuration")

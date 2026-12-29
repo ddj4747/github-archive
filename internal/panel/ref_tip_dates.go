@@ -20,11 +20,10 @@ func (p *Server) indexRefTipDates(ctx context.Context) {
 	var after int64
 	for ctx.Err() == nil {
 		rows, err := p.db.QueryContext(ctx, `
-			SELECT c.rowid,c.owner,c.name,c.new_sha FROM ref_changes c
-			LEFT JOIN ref_observations o USING(owner,name,ref_name,old_sha,new_sha)
+			SELECT c.rowid,c.owner,c.name,c.new_sha FROM ref_timeline t CROSS JOIN ref_changes c ON c.rowid=t.change_id
 			LEFT JOIN ref_tip_dates g ON g.owner=c.owner AND g.name=c.name AND g.sha=c.new_sha
-			WHERE c.rowid>? AND c.new_sha<>'' AND o.detected_at IS NULL AND g.sha IS NULL
-			ORDER BY c.rowid LIMIT ?`, after, batchSize)
+			WHERE t.change_id>? AND c.new_sha<>'' AND t.source<>'observation' AND g.sha IS NULL
+			ORDER BY t.change_id LIMIT ?`, after, batchSize)
 		if err != nil {
 			return
 		}

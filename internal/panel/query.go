@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"githubarchive/internal/config"
 	"githubarchive/internal/model"
 	"githubarchive/internal/store"
 )
@@ -53,28 +52,35 @@ func pageBounds(limit, offset string) (int, int) {
 	}
 	return l, o
 }
-func eventQuery(r *http.Request) (string, []any, error) {
-	dates, err := parseActivityDates(r.URL.Query())
+func eventQuery(r *http.Request, summary bool) (string, []any, error) {
+	values := r.URL.Query()
+	dates, err := parseActivityDates(values)
 	if err != nil {
 		return "", nil, err
 	}
-	q := `SELECT scope,event_id,event_type,login,repo_owner,repo_name,at,raw FROM activity_events WHERE 1=1`
-	args := []any{}
-	if v := r.URL.Query().Get("scope"); v != "" {
-		q += ` AND scope=?`
-		args = append(args, v)
+	payload := "raw"
+	if summary {
+		payload = "''"
 	}
-	if v := r.URL.Query().Get("type"); v != "" {
+	q := `SELECT scope,event_id,event_type,login,repo_owner,repo_name,at,` + payload + ` FROM activity_events WHERE 1=1`
+	args := []any{}
+	for _, column := range []string{"scope", "event_id"} {
+		if v := values.Get(column); v != "" {
+			q += " AND " + column + "=?"
+			args = append(args, v)
+		}
+	}
+	if v := values.Get("type"); v != "" {
 		q += ` AND event_type=?`
 		args = append(args, v)
 	}
 	for _, column := range []string{"login", "repo_owner", "repo_name"} {
-		if v := r.URL.Query().Get(column); v != "" {
+		if v := values.Get(column); v != "" {
 			q += " AND " + column + " = ? COLLATE NOCASE"
 			args = append(args, v)
 		}
 	}
-	if v := r.URL.Query().Get("q"); v != "" {
+	if v := values.Get("q"); v != "" {
 		q += ` AND (event_id LIKE ? OR login LIKE ? OR repo_owner LIKE ? OR repo_name LIKE ? OR raw LIKE ?)`
 		for i := 0; i < 5; i++ {
 			args = append(args, "%"+v+"%")
@@ -85,26 +91,18 @@ func eventQuery(r *http.Request) (string, []any, error) {
 	return q + clause + order, args, nil
 }
 
-const refClock = "COALESCE(o.detected_at,e.at,g.committed_at)"
-const refSelect = `SELECT c.owner,c.name,c.ref_name,c.old_sha,c.new_sha,c.kind,COALESCE(o.detected_at,''),
-	COALESCE(` + refClock + `,''),
-	CASE WHEN o.detected_at IS NOT NULL THEN 'observation'
-	     WHEN e.at IS NOT NULL THEN 'github_push'
-	     WHEN g.committed_at IS NOT NULL THEN 'tip_commit' ELSE '' END
-	FROM ref_changes c LEFT JOIN ref_observations o USING(owner,name,ref_name,old_sha,new_sha)
-	LEFT JOIN ref_tip_dates g ON g.owner=c.owner AND g.name=c.name AND g.sha=c.new_sha
-	LEFT JOIN activity_events e ON e.rowid=(
-		SELECT a.rowid FROM activity_events a
-		WHERE o.detected_at IS NULL AND c.new_sha<>'' AND a.event_type='PushEvent'
-		  AND a.repo_owner=c.owner COLLATE NOCASE AND a.repo_name=c.name COLLATE NOCASE
-		  AND julianday(a.at) IS NOT NULL
-		  AND json_extract(CASE WHEN json_valid(a.raw) THEN a.raw END,'$.payload.ref')=c.ref_name
-		  AND COALESCE(json_extract(CASE WHEN json_valid(a.raw) THEN a.raw END,'$.payload.head'),
-		               json_extract(CASE WHEN json_valid(a.raw) THEN a.raw END,'$.payload.after'))=c.new_sha
-		  AND json_extract(CASE WHEN json_valid(a.raw) THEN a.raw END,'$.payload.before')=
-		      CASE WHEN c.old_sha='' THEN substr('0000000000000000000000000000000000000000000000000000000000000000',1,length(c.new_sha)) ELSE c.old_sha END
-		ORDER BY julianday(a.at),a.event_id,a.scope LIMIT 1
-	)`
+const refClock = "t.at"
+const refColumns = `SELECT c.owner,c.name,c.ref_name,c.old_sha,c.new_sha,c.kind,
+ CASE WHEN t.source='observation' THEN t.at ELSE '' END, COALESCE(t.at,''),t.source
+ FROM ref_timeline t `
+const refSelect = refColumns + "JOIN ref_changes c ON c.rowid=t.change_id"
+
+// For global date pages, walk time first and fetch just the corresponding
+// changes. Without this join order SQLite can pick the repository index and
+// sort the entire archive. Repository lookups instead start with owner/name.
+func timelineSelect(index string) string {
+	return refColumns + "INDEXED BY " + index + " CROSS JOIN ref_changes c ON c.rowid=t.change_id"
+}
 
 const refTieOrder = "c.owner,c.name,c.ref_name,c.old_sha,c.new_sha"
 
@@ -114,9 +112,23 @@ func refQuery(r *http.Request) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	q := refSelect + " WHERE 1=1"
 	args := []any{}
 	repo := strings.TrimSpace(values.Get("repository"))
+	byDate := values.Get("sort") != "" || dates.from != "" || dates.before != ""
+	byRepo := values.Get("owner") != "" || strings.Contains(repo, "/") || (repo == "" && strings.Contains(values.Get("name"), "/"))
+	q := refSelect
+	if byDate && !byRepo {
+		index := "ref_time"
+		switch values.Get("kind") {
+		case "rewrites":
+			index = "ref_rewrite_time"
+		case "":
+		default:
+			index = "ref_kind_time"
+		}
+		q = timelineSelect(index)
+	}
+	q += " WHERE 1=1"
 	for _, key := range []string{"owner", "name", "kind"} {
 		if v := values.Get(key); v != "" {
 			if key == "name" && strings.Contains(v, "/") && repo == "" {
@@ -124,10 +136,18 @@ func refQuery(r *http.Request) (string, []any, error) {
 				continue
 			}
 			if key == "kind" && v == "rewrites" {
-				q += ` AND c.kind IN ('force_push','delete')`
+				if byRepo {
+					q += ` AND c.kind IN ('force_push','delete')`
+				} else {
+					q += ` AND t.kind IN ('force_push','delete')`
+				}
 				continue
 			}
-			q += " AND c." + key + `=? COLLATE NOCASE`
+			alias := "c."
+			if key == "kind" && byDate && !byRepo {
+				alias = "t."
+			}
+			q += " AND " + alias + key + `=? COLLATE NOCASE`
 			args = append(args, v)
 		}
 	}
@@ -151,9 +171,9 @@ func refQuery(r *http.Request) (string, []any, error) {
 		clause = " AND (" + refClock + " IS NULL OR (" + strings.TrimPrefix(clause, " AND ") + "))"
 	}
 	order := refTieOrder
-	if values.Get("sort") != "" || dates.from != "" || dates.before != "" {
+	if byDate {
 		order = "julianday(" + refClock + ") " + dates.direction + " NULLS LAST, " +
-			"CASE WHEN " + refClock + " IS NULL THEN c.rowid END " + dates.direction + ", " + order
+			"CASE WHEN " + refClock + " IS NULL THEN t.change_id END " + dates.direction + ", " + order
 	}
 	return q + clause + " ORDER BY " + order, args, nil
 }
@@ -171,14 +191,18 @@ func (p *Server) events(w http.ResponseWriter, r *http.Request) {
 	if !onlyGet(w, r) {
 		return
 	}
-	q, a, err := eventQuery(r)
+	q, a, err := eventQuery(r, r.URL.Query().Get("summary") == "1")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	l, o := paging(r)
 	a = append(a, l+1, o)
-	rows, err := p.db.QueryContext(r.Context(), q+` LIMIT ? OFFSET ?`, a...)
+	db := p.db
+	if r.URL.Query().Get("q") != "" {
+		db = p.searchDB
+	}
+	rows, err := db.QueryContext(r.Context(), q+` LIMIT ? OFFSET ?`, a...)
 	if err != nil {
 		http.Error(w, "archive query failed", 500)
 		return
@@ -269,7 +293,7 @@ func (p *Server) export(w http.ResponseWriter, r *http.Request, events bool) {
 	var err error
 	label := "refs"
 	if events {
-		q, args, err = eventQuery(r)
+		q, args, err = eventQuery(r, false)
 		label = "events"
 	} else {
 		q, args, err = refQuery(r)
@@ -278,7 +302,7 @@ func (p *Server) export(w http.ResponseWriter, r *http.Request, events bool) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	rows, err := p.db.QueryContext(r.Context(), q, args...)
+	rows, err := p.exports.QueryContext(r.Context(), q, args...)
 	if err != nil {
 		http.Error(w, "archive query failed", 500)
 		return
@@ -351,29 +375,28 @@ func (p *Server) stats(w http.ResponseWriter, r *http.Request) {
 	if !onlyGet(w, r) {
 		return
 	}
-	c, err := config.LoadForEditing(p.configPath)
+	c, err := p.config.Load(p.configPath)
 	if err != nil {
 		http.Error(w, "cannot read configuration", 500)
 		return
 	}
 	var events, refs, discovered int64
-	keys := make([]string, 0, len(c.Repositories))
-	for _, x := range c.Repositories {
-		keys = append(keys, strings.ToLower(x.Owner+"/"+x.Name))
+	// Probe the discovered primary key once per configured repository.
+	// Keep the counters and heartbeat in the same SQLite snapshot.
+	keys := make([][2]string, len(c.Repositories))
+	for i, x := range c.Repositories {
+		keys[i] = [2]string{x.Owner, x.Name}
 	}
 	encoded, _ := json.Marshal(keys)
-	if p.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM activity_events`).Scan(&events) != nil || p.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM ref_changes`).Scan(&refs) != nil || p.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM discovered_repositories WHERE NOT EXISTS (SELECT 1 FROM json_each(?) WHERE value=lower(owner||'/'||name))`, string(encoded)).Scan(&discovered) != nil {
-		http.Error(w, "archive query failed", 500)
-		return
-	}
 	var lastSeen, workerState string
-	err = p.db.QueryRowContext(r.Context(), `SELECT cursor FROM poll_cursors WHERE feed=?`, store.HeartbeatFeed).Scan(&lastSeen)
-	if err != nil && err != sql.ErrNoRows {
-		http.Error(w, "archive query failed", 500)
-		return
-	}
-	err = p.db.QueryRowContext(r.Context(), `SELECT cursor FROM poll_cursors WHERE feed=?`, store.WorkerStateFeed).Scan(&workerState)
-	if err != nil && err != sql.ErrNoRows {
+	err = p.db.QueryRowContext(r.Context(), `SELECT events,refs,
+	 (SELECT count(*) FROM discovered_repositories) -
+	 (SELECT count(*) FROM json_each(?) j CROSS JOIN discovered_repositories d
+	   WHERE d.owner=json_extract(j.value,'$[0]') AND d.name=json_extract(j.value,'$[1]')),
+	 COALESCE((SELECT cursor FROM poll_cursors WHERE feed=?),''),
+	 COALESCE((SELECT cursor FROM poll_cursors WHERE feed=?),'')
+	 FROM panel_totals WHERE id=1`, string(encoded), store.HeartbeatFeed, store.WorkerStateFeed).Scan(&events, &refs, &discovered, &lastSeen, &workerState)
+	if err != nil {
 		http.Error(w, "archive query failed", 500)
 		return
 	}

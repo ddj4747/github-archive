@@ -9,6 +9,7 @@
 
 # Archive data, including alternate data directories
 /data/
+/database/
 archive.sqlite
 archive.sqlite-*
 credentials.sqlite

@@ -90,22 +90,65 @@ func indexRepository(ctx context.Context, root string, db *store.Store, j store.
 	if mirror == "" {
 		return "mirror_unavailable"
 	}
-	visit := func(sha string) error {
-		if err := indexCommit(ctx, mirror, db, j, sha); err != nil {
-			// A damaged/oversized object must not starve unrelated history.
-			// Completed commits remain durable and the job retries failures.
-			failure = "git_read_failed"
-		}
-		return ctx.Err()
-	}
 	missing := false
-	err = walk(ctx, mirror, []string{"rev-list", "--all", "--stdin"}, func(ctx context.Context, w io.Writer) error {
+	err = walkPages(ctx, mirror, []string{"rev-list", "--all", "--stdin"}, func(ctx context.Context, w io.Writer) error {
 		var err error
 		missing, err = feedRoots(ctx, mirror, db, j, w)
 		return err
-	}, visit)
+	}, func(shas []string) error {
+		if err := indexBatch(ctx, mirror, db, j, shas); err != nil {
+			failure = "git_read_failed"
+		}
+		return ctx.Err()
+	})
 	if err != nil || missing || ctx.Err() != nil {
 		return "git_read_failed"
+	}
+	return failure
+}
+
+const commitBatchSize = 64
+
+// Limit the argument list, metadata buffer and transaction size independently
+// of history depth. Persist completed pages even if the walk later fails.
+func walkPages(ctx context.Context, mirror string, args []string, feed func(context.Context, io.Writer) error, visit func([]string) error) error {
+	batch := make([]string, 0, commitBatchSize)
+	err := walk(ctx, mirror, args, feed, func(sha string) error {
+		if !validSHA(sha) {
+			return errors.New("invalid object id")
+		}
+		batch = append(batch, sha)
+		if len(batch) < commitBatchSize {
+			return nil
+		}
+		err := visit(batch)
+		batch = batch[:0]
+		return err
+	})
+	if len(batch) > 0 && ctx.Err() == nil {
+		err = errors.Join(err, visit(batch))
+	}
+	return err
+}
+
+func indexBatch(ctx context.Context, mirror string, db *store.Store, j store.CommitUserJob, shas []string) error {
+	missing, err := db.MissingCommitUsers(ctx, j.Owner, j.Name, shas)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	commits, err := readCommits(ctx, mirror, missing)
+	if err == nil {
+		return db.SaveCommitUserCommits(ctx, j.Owner, j.Name, commits)
+	}
+	// A damaged or oversized object must not starve unrelated history.
+	var failure error
+	for _, sha := range missing {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := indexCommit(ctx, mirror, db, j, sha); err != nil {
+			failure = err
+		}
 	}
 	return failure
 }
@@ -199,23 +242,34 @@ func indexPushes(ctx context.Context, mirror string, db *store.Store, j store.Co
 				return err
 			}
 			complete := true
+			var explicit []string
+			seen := make(map[string]bool, len(commits))
 			for _, c := range commits {
-				if mirror == "" || indexCommit(ctx, mirror, db, j, c.SHA) != nil {
+				if !seen[c.SHA] {
+					explicit = append(explicit, c.SHA)
+					seen[c.SHA] = true
+				}
+			}
+			for len(explicit) > 0 {
+				n := min(commitBatchSize, len(explicit))
+				if mirror == "" || indexBatch(ctx, mirror, db, j, explicit[:n]) != nil {
 					complete = false
 				}
+				explicit = explicit[n:]
 			}
 			// A missing/unknown before is NOT permission to walk all head
 			// ancestors as this actor's push. Only explicit SHAs/head survive.
 			if p.Before != "" && p.Head != "" {
 				if mirror != "" && localCommit(ctx, mirror, p.Before) && localCommit(ctx, mirror, p.Head) {
-					err = walk(ctx, mirror, []string{"rev-list", p.Before + ".." + p.Head}, nil, func(sha string) error {
-						if !validSHA(sha) {
-							return errors.New("invalid object id")
+					err = walkPages(ctx, mirror, []string{"rev-list", p.Before + ".." + p.Head}, nil, func(shas []string) error {
+						links := make([]store.CommitUserCommit, len(shas))
+						for i, sha := range shas {
+							links[i].SHA = sha
 						}
-						if err := db.SaveCommitUserPush(ctx, j.Owner, j.Name, p, []store.CommitUserCommit{{SHA: sha}}, false); err != nil {
+						if err := db.SaveCommitUserPush(ctx, j.Owner, j.Name, p, links, false); err != nil {
 							return err
 						}
-						return indexCommit(ctx, mirror, db, j, sha)
+						return indexBatch(ctx, mirror, db, j, shas)
 					})
 					if err != nil {
 						complete = false

@@ -291,6 +291,9 @@ func QueryCredentials(db *sql.DB, owner, name, search string, limit, offset int)
 	return QueryCredentialFindings(context.Background(), db, owner, name, search, limit, offset, false, false)
 }
 
+// CurrentScanCount includes only commits completed in the active epoch.
+const CurrentScanCount = `SELECT COALESCE((SELECT commits FROM credential_scan_totals WHERE epoch=(SELECT epoch FROM credential_scanner_state WHERE id=1)),0)`
+
 // QueryCredentialFindings optionally collapses an identical finding at the same
 // location across commits. Filtering and review decisions precede pagination;
 // raw per-commit callers keep the original contract through QueryCredentials.
@@ -301,8 +304,16 @@ func QueryCredentialFindings(ctx context.Context, db *sql.DB, owner, name, searc
 	}
 	limit = min(max(limit, 1), 200)
 	offset = max(offset, 0)
-	where := ` WHERE (?='' OR owner=? COLLATE NOCASE) AND (?='' OR name=? COLLATE NOCASE)`
-	args := []any{owner, owner, name, name}
+	where := " WHERE 1"
+	var args []any
+	if owner != "" {
+		where += " AND owner=?"
+		args = append(args, owner)
+	}
+	if name != "" {
+		where += " AND name=?"
+		args = append(args, name)
+	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return p, err
@@ -312,7 +323,7 @@ func QueryCredentialFindings(ctx context.Context, db *sql.DB, owner, name, searc
 		Scan(&p.Engine, &p.RescanEpoch, &p.RescanPending); err != nil {
 		return p, err
 	}
-	rows, err := tx.Query(`SELECT state,count(*) FROM credential_queue`+where+` GROUP BY state`, args...)
+	rows, err := tx.QueryContext(ctx, `SELECT state,count(*) FROM credential_queue`+where+` GROUP BY state`, args...)
 	if err != nil {
 		return p, err
 	}
@@ -341,15 +352,29 @@ func QueryCredentialFindings(ctx context.Context, db *sql.DB, owner, name, searc
 	if readErr != nil {
 		return p, readErr
 	}
-	if err = tx.QueryRow(`SELECT count(*) FROM credential_commits c
-		LEFT JOIN credential_commit_epochs e ON e.commit_id=c.rowid`+where+
-		` AND COALESCE(e.epoch,0)=(SELECT epoch FROM credential_scanner_state WHERE id=1)`, args...).Scan(&p.ScannedCommits); err != nil {
+	countQuery := CurrentScanCount
+	if len(args) > 0 {
+		countQuery = `SELECT count(*) FROM credential_commits c
+		LEFT JOIN credential_commit_epochs e ON e.commit_id=c.rowid` + where +
+			` AND COALESCE(e.epoch,0)=(SELECT epoch FROM credential_scanner_state WHERE id=1)`
+	}
+	if err = tx.QueryRowContext(ctx, countQuery, args...).Scan(&p.ScannedCommits); err != nil {
 		return p, err
 	}
-	where = ` WHERE (?='' OR f.owner=? COLLATE NOCASE) AND (?='' OR f.name=? COLLATE NOCASE)
-		AND (?='' OR instr(lower(f.owner||'/'||f.name||' '||f.sha||' '||f.path||' '||f.kind||' '||f.value),?)>0)`
-	search = strings.ToLower(search)
-	args = []any{credentialrules.Version, owner, owner, name, name, search, search}
+	where = " WHERE 1"
+	args = []any{credentialrules.Version}
+	if owner != "" {
+		where += " AND f.owner=?"
+		args = append(args, owner)
+	}
+	if name != "" {
+		where += " AND f.name=?"
+		args = append(args, name)
+	}
+	if search != "" {
+		where += ` AND instr(lower(f.owner||'/'||f.name||' '||f.sha||' '||f.path||' '||f.kind||' '||f.value),?)>0`
+		args = append(args, strings.ToLower(search))
+	}
 	from := ` FROM credential_findings f LEFT JOIN credential_reviews r
 		ON r.kind=f.kind AND r.path=f.path AND r.value=f.value AND r.version=?
 		LEFT JOIN credential_finding_epochs e ON e.finding_id=f.rowid
@@ -359,7 +384,7 @@ func QueryCredentialFindings(ctx context.Context, db *sql.DB, owner, name, searc
 	accepted := `(` + active + ` AND (` + provider + ` OR r.accepted=1))`
 	reason := `CASE WHEN NOT (` + active + `) THEN 'superseded_scan'
 		WHEN ` + provider + ` THEN '' ELSE COALESCE(r.reason,'awaiting_review') END`
-	if err = tx.QueryRow(`SELECT count(*)`+from+where+` AND NOT COALESCE(`+accepted+`,0)`, args...).Scan(&p.Suppressed); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT count(*)`+from+where+` AND NOT COALESCE(`+accepted+`,0)`, args...).Scan(&p.Suppressed); err != nil {
 		return p, err
 	}
 	if !includeSuppressed {
@@ -372,13 +397,13 @@ func QueryCredentialFindings(ctx context.Context, db *sql.DB, owner, name, searc
 			count(DISTINCT f.sha) AS occurrences,NOT COALESCE(` + accepted + `,0) AS suppressed,` + reason + ` AS suppression_reason` +
 			from + where + ` GROUP BY f.owner,f.name,f.path,f.line,f.kind,f.value,suppressed,suppression_reason`
 	}
-	if err = tx.QueryRow(`SELECT count(*) FROM (`+selectSQL+`)`, args...).Scan(&p.Total); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+selectSQL+`)`, args...).Scan(&p.Total); err != nil {
 		return p, err
 	}
 	// Join context only after selecting the representative SHA and paging.
 	// A grouped location may have different source text in every commit, or
 	// context only in a different commit than the returned sample.
-	rows, err = tx.Query(`SELECT sample.*,COALESCE(context.source_line,''),
+	rows, err = tx.QueryContext(ctx, `SELECT sample.*,COALESCE(context.source_line,''),
 		context.finding_id IS NOT NULL,COALESCE(context.truncated,0)
 		FROM (SELECT * FROM (`+selectSQL+`)
 			ORDER BY owner COLLATE NOCASE,name COLLATE NOCASE,sha,path,line,kind,value LIMIT ? OFFSET ?) sample

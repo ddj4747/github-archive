@@ -26,7 +26,7 @@
    snapshot after the corresponding database transaction commits.
 4. `cmd/github-archive-panel/main.go` starts a separate HTTP service against
    the same SQLite archive and mirror directories. It serves embedded assets
-   from `internal/panel/web`. The browser refreshes the local archive roughly
+   from `internal/panel/web`. Separate single-connection handles isolate analytics, payload searches and streaming exports from navigation. The browser refreshes the local archive roughly
    every 10 seconds; this is independent of the collector schedule.
 
 ## Ownership by package
@@ -39,7 +39,7 @@
 | Credential scanner | `internal/secretscan/`, `internal/store/{credentials,credential_storage,credential_rescan}.go` | Two collector-owned workers use Betterleaks 1.10.1 built-in rules over retained commit changes, not repeated whole-tree custom regex scans. Docker pins the image digest; host uses the same verified version via PATH or BETTERLEAKS_BIN. Explicitly disable validation and unsafe config loading. Never silently fall back. Isolate Git configuration and ignore archived scan exclusions. Bound and reap children/reports, keep raw values out of logs. Queue/findings/markers live in `credentials.sqlite`; main retains repository outbox and durable rescan intent. |
 | Credential precision | `internal/credentialrules/`, `internal/store/credential_reviews.go` | Legacy rules only reclassify legacy findings. Betterleaks and historical Gitleaks rule decisions bypass them. Preserve raw findings, including superseded scan epochs; hide old epochs by default and expose them with fixed `superseded_scan` reasons. A full rescan or engine-policy change fences all pre-request workers. Review annotations/watermarks are derived and resumable; never log input values. |
 | Commit identities | `internal/commitindex/`, `internal/store/commit_users*.go`, `internal/panel/commit_users.go` | Independent collector-owned background queue/backfill indexes retained commit author/committer fields and archived push attribution in `archive.sqlite`. Keep Git identity claims separate from GitHub event pushers. No inference of email ownership, no remote enrichment, no dependency on credential scan markers. Preserve aliases, emails, repository provenance, roles, dates, and idempotent retry behavior. |
-| Archive schema and store | `internal/store/{schema,store}.go` | DDL belongs in `schema.go`. Archive schema changes are additive and idempotent; the credential relocation explicitly moves legacy tables using copy/commit/verify/drop. Use WAL, a busy timeout, and one SQLite connection per handle. Call `sqlite.StrictPragmas(true)` immediately before opening each database handle. Use a plain filename or one SQL statement per `_pragma` parameter. |
+| Archive schema and store | `internal/store/{schema,panel_schema,store}.go` | Panel indexes and trigger-maintained summaries are installed by `panel_schema.go`. Archive schema changes are additive and idempotent; the credential relocation explicitly moves legacy tables using copy/commit/verify/drop. Use WAL, a busy timeout, and one SQLite connection per handle. Call `sqlite.StrictPragmas(true)` immediately before opening each database handle. Use a plain filename or one SQL statement per `_pragma` parameter. |
 | Git history | `internal/mirror/{remote,fetch,refs,recovery}.go` | Use system Git with explicit heads/tags refspecs and no pruning. Compare against the remote snapshot, since stale local refs are intentionally retained. Pin replaced/deleted old tips, check objects locally, and preserve Git config backups during conservative mirror recovery. |
 | Panel and auth | `internal/panel/panel.go`, `cmd/github-archive-panel/main.go` | Register routes here. Keep local host, peer address, and write origin checks. Docker bridge mode is explicit. The trusted origin is an exact HTTPS origin behind Caddy. Target edits validate and replace the config atomically. |
 | Lists, filters, exports | `internal/panel/{query,filters,targets,activity_dates,recent_refs,ref_tip_dates}.go` | Query the archived data and paginate. Use the same filters and sort for lists and exports. An actual observation, matching push, and tip commit time are distinct timestamp sources. |
@@ -48,7 +48,7 @@
 
 ## Archive contract
 
-Paths below are relative to the resolved data root.
+Both SQLite files and their sidecars live under the resolved database root, which defaults to the data root. Mirrors, snapshots and logs always use the data root.
 
 - `archive.sqlite` is the primary database. `activity_events` uses
   `(scope,event_id)`, so one event can appear once per feed scope.

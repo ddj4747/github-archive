@@ -1,6 +1,9 @@
 package panel
 
-import "net/http"
+import (
+	"net/http"
+	"net/url"
+)
 
 func (p *Server) recentRefChanges(w http.ResponseWriter, r *http.Request) {
 	if !onlyGet(w, r) {
@@ -13,13 +16,9 @@ func (p *Server) recentRefChanges(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	owner, name := filters.Get("repo_owner"), filters.Get("repo_name")
-	clause, args := dates.filter(refClock, []any{owner, owner, name, name})
+	q, args := recentRefQuery(filters, dates)
 	args = append(args, limit+1, offset)
-	rows, err := p.db.QueryContext(r.Context(), refSelect+`
-		WHERE (o.detected_at IS NOT NULL OR c.kind IN ('force_push','delete'))
-		  AND (?='' OR c.owner=? COLLATE NOCASE) AND (?='' OR c.name=? COLLATE NOCASE)`+
-		clause+` ORDER BY julianday(`+refClock+`) `+dates.direction+` NULLS LAST,`+refTieOrder+` LIMIT ? OFFSET ?`, args...)
+	rows, err := p.db.QueryContext(r.Context(), q+` LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		http.Error(w, "could not read ref changes", http.StatusInternalServerError)
 		return
@@ -42,4 +41,21 @@ func (p *Server) recentRefChanges(w http.ResponseWriter, r *http.Request) {
 		Items   []refRow `json:"items"`
 		HasMore bool     `json:"has_more"`
 	}{items[:min(limit, len(items))], len(items) > limit})
+}
+
+func recentRefQuery(filters url.Values, dates activityDates) (string, []any) {
+	q := timelineSelect("ref_recent_time")
+	if filters.Get("repo_owner") != "" {
+		q = refSelect
+	}
+	q += ` WHERE (t.source='observation' OR t.kind IN ('force_push','delete'))`
+	var args []any
+	for _, key := range []string{"owner", "name"} {
+		if value := filters.Get("repo_" + key); value != "" {
+			q += " AND c." + key + "=? COLLATE NOCASE"
+			args = append(args, value)
+		}
+	}
+	clause, args := dates.filter(refClock, args)
+	return q + clause + ` ORDER BY julianday(t.at) ` + dates.direction + ` NULLS LAST,` + refTieOrder, args
 }

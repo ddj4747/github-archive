@@ -141,7 +141,10 @@ func applyCredentialSchema(db *sql.DB) error {
 	if err := applyCredentialRescanSchema(db); err != nil {
 		return err
 	}
-	return applyCredentialReviewSchema(db)
+	if err := applyCredentialReviewSchema(db); err != nil {
+		return err
+	}
+	return applyScanCounts(db)
 }
 
 func applyCredentialRescanSchema(db *sql.DB) error {
@@ -184,4 +187,43 @@ func applyCredentialReviewSchema(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// Commits without an epoch marker belong to epoch zero. A rescan moves
+// existing markers between epochs, so retries must not add another commit.
+func applyScanCounts(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Take the writer lock before checking the one-time backfill marker.
+	res, err := tx.Exec(`INSERT OR IGNORE INTO credential_storage_migrations(name) VALUES('scan_counts_v1')`)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	for _, q := range []string{
+		`CREATE TABLE credential_scan_totals(epoch INTEGER PRIMARY KEY,commits INTEGER NOT NULL)`,
+		`INSERT INTO credential_scan_totals SELECT COALESCE(e.epoch,0),count(*) FROM credential_commits c
+			LEFT JOIN credential_commit_epochs e ON e.commit_id=c.rowid GROUP BY COALESCE(e.epoch,0)`,
+		`CREATE TRIGGER scan_counter_new AFTER INSERT ON credential_commits BEGIN
+			INSERT INTO credential_scan_totals VALUES(0,1) ON CONFLICT DO UPDATE SET commits=commits+1;
+		END`,
+		`CREATE TRIGGER scan_counter_epoch AFTER INSERT ON credential_commit_epochs WHEN NEW.epoch<>0 BEGIN
+			UPDATE credential_scan_totals SET commits=commits-1 WHERE epoch=0;
+			INSERT INTO credential_scan_totals VALUES(NEW.epoch,1) ON CONFLICT DO UPDATE SET commits=commits+1;
+		END`,
+		`CREATE TRIGGER scan_counter_rescan AFTER UPDATE OF epoch ON credential_commit_epochs WHEN NEW.epoch<>OLD.epoch BEGIN
+			UPDATE credential_scan_totals SET commits=commits-1 WHERE epoch=OLD.epoch;
+			INSERT INTO credential_scan_totals VALUES(NEW.epoch,1) ON CONFLICT DO UPDATE SET commits=commits+1;
+		END`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

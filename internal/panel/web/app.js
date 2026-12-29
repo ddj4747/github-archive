@@ -52,18 +52,35 @@ async function request(path, options) {
   }
   return response.status === 204 ? null : response.json();
 }
+// Share identical in-flight refreshes. Abort obsolete reads so back-to-back
+// filters and navigation don't leave expensive searches running on the server.
+const pendingPages = new Map();
+function pageRequest(path) {
+  const key = path.split("?", 1)[0];
+  const previous = pendingPages.get(key);
+  if (previous?.path === path && !previous.controller.signal.aborted) return previous.promise;
+  previous?.controller.abort();
+  const controller = new AbortController();
+  const promise = request(path, { signal: controller.signal }).finally(() => {
+    if (pendingPages.get(key)?.controller === controller) pendingPages.delete(key);
+  });
+  pendingPages.set(key, { path, controller, promise });
+  return promise;
+}
 function query(values) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) if (value !== "" && value !== null && value !== undefined) params.set(key, String(value));
   return params.toString();
 }
+const dateFormatter = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const numberFormatter = new Intl.NumberFormat();
 function compactTime(value) {
   if (!value) return "Time unavailable";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
+  return dateFormatter.format(date);
 }
-function number(value) { return Number.isFinite(Number(value)) ? new Intl.NumberFormat().format(Number(value)) : "—"; }
+function number(value) { return Number.isFinite(Number(value)) ? numberFormatter.format(Number(value)) : "—"; }
 function eventName(value) { return String(value || "Activity").replace(/Event$/, "").replace(/([a-z])([A-Z])/g, "$1 $2"); }
 function targetName(owner, name) { return [owner, name].filter(Boolean).join("/"); }
 function captureListFocus(container) {
@@ -142,6 +159,24 @@ function openEvent(event) {
   text("#dialog-title", eventName(event.event_type));
   const meta = $("#dialog-meta");
   meta.textContent = [event.scope, event.event_id ? "Event " + event.event_id : "", compactTime(event.at)].filter(Boolean).join("  ·  ");
+  $("#event-repository").hidden = true;
+  text("#dialog-raw", "Loading event…");
+  const key = query({ scope: event.scope, event_id: event.event_id });
+  request("/api/events?" + key + "&limit=1").then(result => {
+    if (requestID !== state.eventStateRequest || !$("#event-dialog").open) return;
+    if (result.items.length) renderEventBody(result.items[0]);
+    else text("#dialog-raw", "Event unavailable.");
+  }).catch(error => {
+    if (requestID === state.eventStateRequest && $("#event-dialog").open) text("#dialog-raw", friendlyError(error));
+  });
+  $("#event-dialog").showModal();
+  request("/api/event-state?" + key).then(result => {
+    if (requestID === state.eventStateRequest && $("#event-dialog").open) renderArchivedState(target, result);
+  }).catch(error => {
+    if (requestID === state.eventStateRequest && $("#event-dialog").open) target.textContent = "Could not check archived state: " + friendlyError(error);
+  });
+}
+function renderEventBody(event) {
   let raw = event.raw || "No raw event available.";
   let parsed;
   try { parsed = JSON.parse(raw); raw = JSON.stringify(parsed, null, 2); } catch (_) { /* Show the original text. */ }
@@ -160,12 +195,6 @@ function openEvent(event) {
     };
   }
   text("#dialog-raw", raw);
-  $("#event-dialog").showModal();
-  request("/api/event-state?" + query({ scope: event.scope, event_id: event.event_id })).then(result => {
-    if (requestID === state.eventStateRequest && $("#event-dialog").open) renderArchivedState(target, result);
-  }).catch(error => {
-    if (requestID === state.eventStateRequest && $("#event-dialog").open) target.textContent = "Could not check archived state: " + friendlyError(error);
-  });
 }
 function renderEvents(container, items, empty) {
   const key = JSON.stringify(items);
@@ -305,9 +334,9 @@ async function loadOverview(quiet = false) {
   const activity = $("#recent-activity");
   if (!quiet) showState(activity, "Loading activity…");
   const stats = loadStats(quiet);
-  const recent = request("/api/events?" + query({ limit: 6, offset: 0 })).then(result => { if (requestID !== state.overviewRequest) return false; renderEvents(activity, result.items, "No activity recorded yet. Events will appear here as targets are polled."); return true; })
+  const recent = pageRequest("/api/events?" + query({ summary: 1, limit: 6, offset: 0 })).then(result => { if (requestID !== state.overviewRequest) return false; renderEvents(activity, result.items, "No activity recorded yet. Events will appear here as targets are polled."); return true; })
     .catch(error => { if (requestID === state.overviewRequest && !quiet) showState(activity, "Could not load activity: " + friendlyError(error), true); return false; });
-  const targets = request("/api/targets?limit=6&offset=0").then(result => {
+  const targets = pageRequest("/api/targets?limit=6&offset=0").then(result => {
     if (requestID !== state.overviewRequest) return false;
     const container = $("#overview-repos"), repos = asArray(result.repositories), key = JSON.stringify(repos), focus = captureListFocus(container);
     if (container.dataset.renderKey === key) return true;
@@ -324,7 +353,7 @@ async function loadEvents(quiet = false) {
   const requestID = state.eventRequest = (state.eventRequest || 0) + 1;
   const list = $("#event-list"); if (!quiet) showState(list, "Loading events…");
   try {
-    const result = await request("/api/events?" + query({ ...state.eventFilters, limit: pageSize, offset: state.eventOffset }));
+    const result = await pageRequest("/api/events?" + query({ ...state.eventFilters, summary: 1, limit: pageSize, offset: state.eventOffset }));
     if (requestID !== state.eventRequest) return false;
     renderEvents(list, result.items, "No events match these filters.");
     state.eventMore = Boolean(result.has_more);
@@ -343,7 +372,7 @@ async function loadRecentRefs(quiet = false) {
   note.textContent = "Date filters use the date shown on each row. Event text and scope apply only to GitHub events below.";
   if (!quiet) showState(list, "Loading recent ref changes…");
   try {
-    const result = await request("/api/recent-ref-changes?" + query({
+    const result = await pageRequest("/api/recent-ref-changes?" + query({
       repo_owner: f.repo_owner, repo_name: f.repo_name, from: f.from, before: f.before, sort: f.sort, limit: 6, offset: 0
     }));
     if (requestID !== state.recentRefsRequest) return false;
@@ -360,7 +389,7 @@ async function loadRefs(quiet = false) {
   const requestID = state.refRequest = (state.refRequest || 0) + 1;
   const list = $("#ref-list"); if (!quiet) showState(list, "Loading ref changes…");
   try {
-    const result = await request("/api/refs?" + query({ ...state.refFilters, limit: pageSize, offset: state.refOffset }));
+    const result = await pageRequest("/api/refs?" + query({ ...state.refFilters, limit: pageSize, offset: state.refOffset }));
     if (requestID !== state.refRequest) return false;
     const key = JSON.stringify(result.items), focus = captureListFocus(list);
     if (list.dataset.renderKey !== key) {
@@ -430,7 +459,7 @@ async function loadCommitUsers(quiet = false) {
     $("#commit-user-next").disabled = true;
   }
   try {
-    const result = await request("/api/commit-users?" + query({ ...state.commitUserFilters, limit: pageSize, offset }));
+    const result = await pageRequest("/api/commit-users?" + query({ ...state.commitUserFilters, limit: pageSize, offset }));
     if (serial !== state.commitUserRequest || state.route !== "commit-users") return false;
     const queue = result.queue || {}, items = asArray(result.items), key = JSON.stringify(items);
     text("#commit-user-status", number(result.indexed_commits) + " commits indexed · " +
@@ -517,7 +546,7 @@ async function loadCredentials(quiet = false) {
   const serial = ++state.credentialRequest, offset = state.credentialOffset, list = $("#credential-list");
   if (!quiet) showState(list, "Loading findings…");
   try {
-    const result = await request("/api/credentials?" + query({ ...state.credentialFilters, grouped: 1, limit: pageSize, offset }));
+    const result = await pageRequest("/api/credentials?" + query({ ...state.credentialFilters, grouped: 1, limit: pageSize, offset }));
     if (serial !== state.credentialRequest || state.route !== "credentials") return false;
     const queue = result.queue || {};
     const engineLabel = result.engine !== undefined && !String(result.engine).startsWith("betterleaks")
@@ -587,10 +616,12 @@ function asArray(value) { return Array.isArray(value) ? value : []; }
 function renderTargets() {
   const config = state.config || {}, targets = state.targets || {};
   const repos = asArray(targets.repositories), users = asArray(config.users), manual = asArray(config.repositories);
+  const peopleByLogin = new Map(users.map(user => [user.login.toLowerCase(), user]));
+  const configured = new Set(manual.map(repo => targetName(repo.owner, repo.name).toLowerCase()));
   const repoList = $("#configured-repos"), repoFocus = captureListFocus(repoList); clear(repoList);
   for (const repo of repos) {
-    const isManual = manual.some(item => same(item.owner, repo.owner) && same(item.name, repo.name));
-    const sourceUser = users.find(item => same(item.login, repo.source)) || users.find(item => same(item.login, repo.owner));
+    const isManual = configured.has(targetName(repo.owner, repo.name).toLowerCase());
+    const sourceUser = peopleByLogin.get(repo.source.toLowerCase()) || peopleByLogin.get(repo.owner.toLowerCase());
     const user = sourceUser && sourceUser.discover_repositories ? sourceUser : null;
     const excluded = !!user && asArray(user.exclude_repositories).some(name => same(name, repo.name));
     const status = repo.status || (isManual ? "configured" : "discovered");
@@ -604,7 +635,7 @@ function renderTargets() {
   pageButton("target", state.targetOffset, state.targetMore, targetPageSize);
   const friendSettings = state.friendSettings || { max_connections: 100, max_depth: 1, max_checks: 40 };
   const userList = $("#configured-users"), userFocus = captureListFocus(userList); clear(userList);
-  const matchingUsers = asArray(targets.users).map(target => users.find(user => same(user.login, target.login)) || target);
+  const matchingUsers = asArray(targets.users).map(target => peopleByLogin.get(target.login.toLowerCase()) || target);
   if (!matchingUsers.length) showState(userList, "No people match this filter.");
   for (const user of matchingUsers) {
     const depth = user.auto_added_depth || (user.auto_added ? 1 : 0);
@@ -622,7 +653,7 @@ function renderTargets() {
   restoreListFocus(userList, userFocus);
   renderFriendSettings(friendSettings);
   const form = $("#settings-form");
-  for (const name of ["token_env", "poll_interval", "data_root"]) $("[name=" + name + "]", form).value = config[name] || "";
+  for (const name of ["token_env", "poll_interval", "data_root", "database_root"]) $("[name=" + name + "]", form).value = config[name] || "";
 }
 function renderFriendSettings(settings) {
   const form = $("#friend-settings-form");
@@ -657,7 +688,7 @@ async function loadTargets(quiet = false) {
   const form = $("#target-filters"), user = $("#target-user-filter");
   try {
     const params = { ...filters(form), user_q: user.value.trim(), limit: targetPageSize, offset: state.targetOffset, user_limit: peopleLookahead, user_offset: state.userOffset };
-    const [targets, config, friendSettings] = await Promise.all([request("/api/targets?" + query(params)), request("/api/config"), request("/api/targets/users/friend-settings").catch(() => state.friendSettings || { max_connections: 100, max_depth: 1, max_checks: 40 })]);
+    const [targets, config, friendSettings] = await Promise.all([pageRequest("/api/targets?" + query(params)), request("/api/config"), request("/api/targets/users/friend-settings").catch(() => state.friendSettings || { max_connections: 100, max_depth: 1, max_checks: 40 })]);
     if (requestID !== state.targetRequest) return false;
     const emptyRepoPage = params.offset > 0 && !asArray(targets.repositories).length;
     const emptyUserPage = params.user_offset > 0 && !asArray(targets.users).length;
@@ -668,7 +699,7 @@ async function loadTargets(quiet = false) {
     }
     state.targets = targets; state.config = config; state.friendSettings = friendSettings; renderTargets(); return true;
   } catch (error) {
-    if (requestID !== state.targetRequest) return false;
+    if (requestID !== state.targetRequest || error.name === "AbortError") return false;
     if (!quiet) for (const selector of ["#overview-repos", "#configured-repos", "#configured-users"]) showState($(selector), "Could not load targets: " + friendlyError(error), true);
     return false;
   }
@@ -906,7 +937,7 @@ async function loadRepoChanges(quiet = false) {
     $("#repo-change-pages").hidden = true;
   }
   try {
-    const result = await request("/api/refs?" + query(repoQuery({ kind, limit: pageSize, offset })));
+    const result = await pageRequest("/api/refs?" + query(repoQuery({ kind, limit: pageSize, offset })));
     if (repo !== state.repo || serial !== state.repoChangeRequest) return false;
     const key = JSON.stringify([offset, kind, result]);
     if (quiet && (key === state.repoChangeKey || list.contains(document.activeElement) || $("button:disabled", list))) return true;
@@ -975,7 +1006,7 @@ async function loadHistory(quiet = false) {
   const serial = state.historyRequest = (state.historyRequest || 0) + 1;
   if (!quiet) showState(list, "Loading commit history…");
   try {
-    const result = await request("/api/repository/history?" + query(repoQuery({ limit: pageSize, offset, ...focus })));
+    const result = await pageRequest("/api/repository/history?" + query(repoQuery({ limit: pageSize, offset, ...focus })));
     if (currentRepo !== state.repo || serial !== state.historyRequest) return false;
     const key = JSON.stringify([offset, focus, result.commits, result.has_more]);
     if (quiet && key === state.historyDataKey) return true;
@@ -1297,7 +1328,7 @@ async function loadStatistics(quiet = false) {
   for (const button of $$("[data-stats-range]")) button.setAttribute("aria-pressed", String(button.dataset.statsRange === range));
   if (!quiet && !$("#stats-timeline").dataset.loaded) showState($("#stats-timeline"), "Loading statistics…");
   try {
-    const result = await request("/api/statistics?" + query({ range, tz: -new Date().getTimezoneOffset() }));
+    const result = await pageRequest("/api/statistics?" + query({ range, tz: -new Date().getTimezoneOffset() }));
     if (requestID !== state.statsRequest || state.route !== "statistics") return true;
     const summary = result.summary || {}, periodName = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" }[range];
     $("#stats-status").hidden = true;
@@ -1496,6 +1527,10 @@ function route() {
     else if (state.repo?.owner !== owner || state.repo?.name !== name) resetRepository({ owner, name });
   }
   if (state.route === "repository" && !state.repo) state.route = "targets";
+  if (previousRoute !== state.route) {
+    for (const { controller } of pendingPages.values()) controller.abort();
+    pendingPages.clear();
+  }
   if (previousRoute === "targets" && state.route !== "targets") cancelUserSearch(true);
   for (const page of $$(".page")) page.hidden = page.id !== "page-" + state.route;
   for (const link of $$("[data-route]")) {
@@ -1627,6 +1662,7 @@ function applyCommitUserFilters() {
 $("#commit-user-filter").addEventListener("submit", event => { event.preventDefault(); applyCommitUserFilters(); });
 $("#commit-user-filter [name=q]").addEventListener("input", () => {
   clearTimeout(commitUserSearchTimer);
+  pendingPages.get("/api/commit-users")?.controller.abort();
   ++state.commitUserRequest; // Ignore results for a query superseded by typing.
   state.commitUserTyping = true;
   $("#commit-user-prev").disabled = true;
@@ -1791,6 +1827,7 @@ route();
 if (location.hash && location.hash !== "#overview") loadStats();
 async function liveRefresh() {
   if (document.hidden || state.refreshing) return;
+  if (pendingPages.size) { await loadStats(true); return; }
   state.refreshing = true;
   const status = $("#live-status");
   try {

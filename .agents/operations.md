@@ -16,6 +16,11 @@ The normal local setup is Docker Compose. The base services are `archive`
 | `compose.yaml`, `Dockerfile` | Local build and runtime definition. |
 | `compose.remote.yaml`, `Caddyfile` | Opt-in HTTPS and authentication on a separate server with a domain. Follow DOCKER.md. |
 
+When `ARCHIVE_DATABASE_DIR` is set, both SQLite files and their sidecars live
+in that host directory. The Git trees and logs stay under `ARCHIVE_DATA_DIR`.
+For host runs use `database_root` and `data_root` respectively. Back up both
+roots with services stopped. See the separate drives instructions in DOCKER.md.
+
 There should be one collector for an archive. Do not start a host worker
 while Docker already owns that archive. Do not copy an active SQLite file
 alone, delete history to clear a fault, or point a test instance at `data/`.

@@ -69,7 +69,7 @@ func QueryCommitUsers(ctx context.Context, db *sql.DB, search, kind string, limi
 		return p, err
 	}
 	defer tx.Rollback()
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM commit_user_commits`).Scan(&p.IndexedCommits); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT commits FROM panel_totals`).Scan(&p.IndexedCommits); err != nil {
 		return p, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT state,count(*) FROM commit_user_queue GROUP BY state`)
@@ -125,7 +125,23 @@ func QueryCommitUsers(ctx context.Context, db *sql.DB, search, kind string, limi
 		return p, tx.Commit()
 	}
 	matched := `WITH matched(id,grp,value) AS (` + strings.Join(arms, " UNION ALL ") + `) `
-	rows, err = tx.QueryContext(ctx, matched+`SELECT id,grp,value,count(*) OVER () FROM matched ORDER BY grp,value COLLATE BINARY LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	pageQuery := matched + `SELECT id,grp,value,count(*) OVER () FROM matched ORDER BY grp,value COLLATE BINARY LIMIT ? OFFSET ?`
+	if search == "" {
+		directory := " FROM commit_user_directory"
+		switch kind {
+		case "pusher":
+			directory += " WHERE grp=0"
+		case "identity":
+			directory += " WHERE grp>=1"
+		}
+		if err = tx.QueryRowContext(ctx, "SELECT count(*)"+directory).Scan(&p.Total); err != nil {
+			return p, err
+		}
+		pageQuery = `SELECT CASE grp WHEN 0 THEN 'pusher:'||value WHEN 1 THEN 'identity:email:'||hex(value)
+		ELSE 'identity:name:'||hex(value) END,grp,value,?` + directory + ` ORDER BY grp,value LIMIT ? OFFSET ?`
+		args = []any{p.Total}
+	}
+	rows, err = tx.QueryContext(ctx, pageQuery, append(args, limit, offset)...)
 	if err != nil {
 		return p, err
 	}
@@ -148,8 +164,10 @@ func QueryCommitUsers(ctx context.Context, db *sql.DB, search, kind string, limi
 		return p, err
 	}
 	if len(ids) == 0 {
-		if err = tx.QueryRowContext(ctx, matched+`SELECT count(*) FROM matched`, args...).Scan(&p.Total); err != nil {
-			return p, err
+		if search != "" && offset > 0 {
+			if err = tx.QueryRowContext(ctx, matched+`SELECT count(*) FROM matched`, args...).Scan(&p.Total); err != nil {
+				return p, err
+			}
 		}
 		return p, tx.Commit()
 	}

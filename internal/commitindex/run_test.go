@@ -349,3 +349,34 @@ func TestDeletionPushRetainsActorWithoutClaimingOldAncestry(t *testing.T) {
 		t.Fatalf("deletion attribution %+v %v", p, err)
 	}
 }
+
+func TestBatchIndexAndMalformedRootIsolation(t *testing.T) {
+	_, mirror, db := fixture(t)
+	ctx := context.Background()
+	first := commit(t, mirror, "", "first")
+	second := commit(t, mirror, first, "second")
+	shas := []string{second, first}
+	metadata, err := readCommits(ctx, mirror, shas)
+	if err != nil || len(metadata) != 2 || metadata[0].Subject != "second" || metadata[1].Subject != "first" {
+		t.Fatalf("metadata order: %v %v", metadata, err)
+	}
+	roots, err := localRoots(ctx, mirror, []string{first, "--all", strings.Repeat("f", 40), second})
+	if err != nil || len(roots) != 2 || roots[0] != first || roots[1] != second {
+		t.Fatalf("roots %v %v", roots, err)
+	}
+	job := store.CommitUserJob{Owner: "Owner", Name: "Repo"}
+	if err := indexBatch(ctx, mirror, db, job, []string{first, strings.Repeat("f", 40), second}); err == nil {
+		t.Fatal("missing commit reported successful")
+	}
+	missing, err := db.MissingCommitUsers(ctx, "owner", "repo", shas)
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("valid page entries were lost: %v %v", missing, err)
+	}
+	if err := indexBatch(ctx, mirror, db, job, shas); err != nil {
+		t.Fatal(err)
+	}
+	page, err := db.ListCommitUsers(ctx, "", "identity", 20, 0)
+	if err != nil || page.IndexedCommits != 2 || page.Total != 2 {
+		t.Fatalf("retry changed totals: %v %v", page, err)
+	}
+}

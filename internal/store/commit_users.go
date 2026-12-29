@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -69,19 +70,60 @@ func (s *Store) CommitUserIndexed(ctx context.Context, owner, name, sha string) 
 	return err == nil, err
 }
 
+// MissingCommitUsers checks a bounded rev-list page in one round trip.
+func (s *Store) MissingCommitUsers(ctx context.Context, owner, name string, shas []string) ([]string, error) {
+	encoded, err := json.Marshal(shas)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT value FROM json_each(?) j WHERE NOT EXISTS (
+		SELECT 1 FROM commit_user_commits WHERE owner=? AND name=? AND sha=j.value)`, string(encoded), owner, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			return nil, err
+		}
+		out = append(out, sha)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) SaveCommitUserCommit(ctx context.Context, owner, name string, c CommitUserCommit) error {
+	return s.SaveCommitUserCommits(ctx, owner, name, []CommitUserCommit{c})
+}
+
+// SaveCommitUserCommits durably saves a page, including its completion
+// markers. The caller reads Git before taking the SQLite writer lock.
+func (s *Store) SaveCommitUserCommits(ctx context.Context, owner, name string, commits []CommitUserCommit) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, i := range c.Identities {
-		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO commit_user_evidence VALUES(?,?,?,?,?,?,?,'git','',?)`, owner, name, c.SHA, i.Role, i.Name, i.Email, i.At, c.Subject); err != nil {
+	evidence, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO commit_user_evidence VALUES(?,?,?,?,?,?,?,'git','',?)`)
+	if err != nil {
+		return err
+	}
+	defer evidence.Close()
+	marker, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO commit_user_commits VALUES(?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer marker.Close()
+	for _, c := range commits {
+		for _, i := range c.Identities {
+			if _, err = evidence.ExecContext(ctx, owner, name, c.SHA, i.Role, i.Name, i.Email, i.At, c.Subject); err != nil {
+				return err
+			}
+		}
+		if _, err = marker.ExecContext(ctx, owner, name, c.SHA, c.Subject); err != nil {
 			return err
 		}
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO commit_user_commits VALUES(?,?,?,?)`, owner, name, c.SHA, c.Subject); err != nil {
-		return err
 	}
 	return tx.Commit()
 }

@@ -66,9 +66,14 @@ func caseDirectory(parent, name string) (string, error) {
 
 // boundedOutput kills and waits even when an object exceeds the metadata cap.
 func boundedOutput(ctx context.Context, mirror string, args ...string) ([]byte, error) {
+	return boundedInputOutput(ctx, mirror, "", args...)
+}
+
+func boundedInputOutput(ctx context.Context, mirror, input string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := reader(ctx, mirror, args...)
+	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -102,24 +107,75 @@ func localCommit(ctx context.Context, mirror, sha string) bool {
 }
 
 func readCommit(ctx context.Context, mirror, sha string) (store.CommitUserCommit, error) {
-	c := store.CommitUserCommit{SHA: sha}
-	if !validSHA(sha) {
-		return c, errors.New("invalid object id")
-	}
-	out, err := boundedOutput(ctx, mirror, "log", "-1", "--no-show-signature", "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s%x00", sha, "--")
+	commits, err := readCommits(ctx, mirror, []string{sha})
 	if err != nil {
-		return c, err
+		return store.CommitUserCommit{}, err
 	}
-	fields := strings.Split(string(out), "\x00")
-	if len(fields) != 8 {
-		return c, errors.New("invalid metadata")
+	return commits[0], nil
+}
+
+// --no-walk reads exactly the requested objects. Check every returned ID
+// before associating identities with a commit. Keep the 64 KiB output limit
+// even for a batch. The caller retries individually on bad or large pages.
+func readCommits(ctx context.Context, mirror string, shas []string) ([]store.CommitUserCommit, error) {
+	for _, sha := range shas {
+		if !validSHA(sha) {
+			return nil, errors.New("invalid object id")
+		}
 	}
-	c.Subject = fields[6]
-	c.Identities = []store.CommitUserIdentity{
-		{Name: fields[0], Email: fields[1], Role: "author", At: fields[2]},
-		{Name: fields[3], Email: fields[4], Role: "committer", At: fields[5]},
+	args := []string{"log", "--no-walk=unsorted", "--no-show-signature", "--format=%H%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s%x00"}
+	args = append(args, shas...)
+	out, err := boundedOutput(ctx, mirror, append(args, "--")...)
+	if err != nil {
+		return nil, err
 	}
-	return c, nil
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(lines) != len(shas) {
+		return nil, errors.New("missing commit metadata")
+	}
+	commits := make([]store.CommitUserCommit, len(shas))
+	for i, line := range lines {
+		fields := strings.Split(line, "\x00")
+		if len(fields) != 9 || fields[0] != shas[i] || fields[8] != "" {
+			return nil, errors.New("invalid metadata")
+		}
+		commits[i] = store.CommitUserCommit{SHA: fields[0], Subject: fields[7], Identities: []store.CommitUserIdentity{
+			{Name: fields[1], Email: fields[2], Role: "author", At: fields[3]},
+			{Name: fields[4], Email: fields[5], Role: "committer", At: fields[6]},
+		}}
+	}
+	return commits, nil
+}
+
+// Verify a page of roots with one Git child, retaining annotated tags that
+// peel to a commit. Never pass arbitrary archived revision syntax to Git.
+func localRoots(ctx context.Context, mirror string, roots []string) ([]string, error) {
+	var candidates []string
+	var input strings.Builder
+	for _, sha := range roots {
+		if validSHA(sha) {
+			candidates = append(candidates, sha)
+			input.WriteString(sha + "^{commit}\n")
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	raw, err := boundedInputOutput(ctx, mirror, input.String(), "cat-file", "--batch-check=%(objecttype)")
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != len(candidates) {
+		return nil, errors.New("incomplete Git object check")
+	}
+	var valid []string
+	for i, typ := range lines {
+		if typ == "commit" {
+			valid = append(valid, candidates[i])
+		}
+	}
+	return valid, nil
 }
 
 // walk streams output and joins the feeder and child on every exit path.
@@ -190,11 +246,14 @@ func feedRoots(ctx context.Context, mirror string, db *store.Store, j store.Comm
 			if len(roots) == 0 {
 				break
 			}
-			for _, sha := range roots {
-				if !localCommit(ctx, mirror, sha) {
-					missing = true
-					continue
-				}
+			valid, err := localRoots(ctx, mirror, roots)
+			if err != nil {
+				return missing, err
+			}
+			if len(valid) != len(roots) {
+				missing = true
+			}
+			for _, sha := range valid {
 				if _, err := io.WriteString(w, sha+"\n"); err != nil {
 					return missing, err
 				}

@@ -1,6 +1,8 @@
 package panel
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -8,36 +10,117 @@ import (
 	"githubarchive/internal/config"
 )
 
-const targetRepositories = `
-WITH explicit AS MATERIALIZED (
-	SELECT json_extract(value,'$.owner') AS owner,json_extract(value,'$.name') AS name,CAST(key AS INTEGER) AS position
-	FROM json_each(?1)
-), people AS MATERIALIZED (
-	SELECT json_extract(value,'$.login') AS login,json_extract(value,'$.discover_repositories') AS discover,
-	       json_extract(value,'$.exclude_repositories') AS exclusions
-	FROM json_each(?2)
-), targets AS (
-	SELECT owner,name,'configured' AS source,'' AS last_polled,'configured' AS status,0 AS group_id,position
-	FROM explicit
-	UNION ALL
-	SELECT d.owner,d.name,d.source_login,d.last_polled,
-	       CASE WHEN p.login IS NULL THEN 'archived'
-	            WHEN NOT p.discover OR EXISTS (SELECT 1 FROM json_each(p.exclusions) WHERE value=d.name COLLATE NOCASE) THEN 'paused'
-	            ELSE 'discovered' END,1,0
-	FROM discovered_repositories d LEFT JOIN people p ON p.login=d.source_login COLLATE NOCASE
-	WHERE NOT EXISTS (SELECT 1 FROM explicit e WHERE e.owner=d.owner COLLATE NOCASE AND e.name=d.name COLLATE NOCASE)
-	UNION ALL
-	SELECT min(c.owner),min(c.name),'','', 'archived',2,0
-	FROM ref_changes c
-	WHERE NOT EXISTS (SELECT 1 FROM explicit e WHERE e.owner=c.owner COLLATE NOCASE AND e.name=c.name COLLATE NOCASE)
-	  AND NOT EXISTS (SELECT 1 FROM discovered_repositories d WHERE d.owner=c.owner COLLATE NOCASE AND d.name=c.name COLLATE NOCASE)
-	GROUP BY lower(c.owner),lower(c.name)
-)
-SELECT owner,name,source,last_polled,status,
-       COALESCE((SELECT cursor FROM poll_cursors WHERE feed='refs:'||owner||'/'||name),'')
-FROM targets
-WHERE instr(lower(owner||'/'||name),?3)>0 AND (?4='' OR status=?4)
-ORDER BY group_id,position,owner COLLATE NOCASE,name COLLATE NOCASE LIMIT ?5 OFFSET ?6`
+type repoTarget struct {
+	Owner      string `json:"owner"`
+	Name       string `json:"name"`
+	Source     string `json:"source"`
+	LastPolled string `json:"last_polled"`
+	LastSynced string `json:"last_synced"`
+	Status     string `json:"status"`
+}
+
+// Visit the three groups in display order. Most overview requests finish
+// within the first group. SQLite can walk each remaining group in key order
+// and stop at the lookahead row, without sorting all historical changes.
+func (p *Server) targetRepositories(ctx context.Context, c config.Config, search, status string, limit, offset int) ([]repoTarget, error) {
+	repos := make([]repoTarget, 0, limit+1)
+	explicit := make(map[string]bool, len(c.Repositories))
+	add := func(t repoTarget) {
+		if status != "" && status != t.Status {
+			return
+		}
+		if offset > 0 {
+			offset--
+			return
+		}
+		repos = append(repos, t)
+	}
+	for _, r := range c.Repositories {
+		key := strings.ToLower(r.Owner + "/" + r.Name)
+		explicit[key] = true
+		if strings.Contains(key, search) {
+			add(repoTarget{Owner: r.Owner, Name: r.Name, Source: "configured", Status: "configured"})
+			if len(repos) > limit {
+				break
+			}
+		}
+	}
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if len(repos) <= limit && status != "configured" {
+		people := make(map[string]bool, len(c.Users))
+		excluded := map[string]bool{}
+		for _, u := range c.Users {
+			people[strings.ToLower(u.Login)] = u.DiscoverRepositories
+			for _, name := range u.ExcludeRepositories {
+				excluded[strings.ToLower(u.Login+"/"+name)] = true
+			}
+		}
+		for group, q := range []string{
+			`SELECT owner,name,source_login,last_polled FROM discovered_repositories
+			WHERE instr(lower(owner||'/'||name),?)>0 ORDER BY owner,name`,
+			`SELECT owner,name,'','' FROM panel_ref_repos a
+			WHERE instr(lower(owner||'/'||name),?)>0 AND NOT EXISTS
+			(SELECT 1 FROM discovered_repositories d WHERE d.owner=a.owner AND d.name=a.name)
+			ORDER BY owner,name`,
+		} {
+			if len(repos) > limit || (group == 1 && status != "" && status != "archived") {
+				break
+			}
+			rows, err := tx.QueryContext(ctx, q, search)
+			if err != nil {
+				return nil, err
+			}
+			for len(repos) <= limit && rows.Next() {
+				var r repoTarget
+				if err := rows.Scan(&r.Owner, &r.Name, &r.Source, &r.LastPolled); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if explicit[strings.ToLower(r.Owner+"/"+r.Name)] {
+					continue
+				}
+				r.Status = "archived"
+				if discover, ok := people[strings.ToLower(r.Source)]; ok {
+					r.Status = "discovered"
+					if !discover || excluded[strings.ToLower(r.Source+"/"+r.Name)] {
+						r.Status = "paused"
+					}
+				}
+				add(r)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	feeds := make([]string, min(limit, len(repos)))
+	for i := range feeds {
+		feeds[i] = "refs:" + repos[i].Owner + "/" + repos[i].Name
+	}
+	encoded, _ := json.Marshal(feeds)
+	rows, err := tx.QueryContext(ctx, `SELECT j.key,p.cursor FROM json_each(?) j CROSS JOIN poll_cursors p WHERE p.feed=j.value`, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var i int
+		var synced string
+		if err := rows.Scan(&i, &synced); err != nil {
+			return nil, err
+		}
+		repos[i].LastSynced = synced
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return repos, tx.Commit()
+}
 
 func (p *Server) targets(w http.ResponseWriter, r *http.Request) {
 	if !onlyGet(w, r) {
@@ -57,39 +140,14 @@ func (p *Server) targets(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "target search is too long", http.StatusBadRequest)
 		return
 	}
-	c, err := config.LoadForEditing(p.configPath)
+	c, err := p.config.Load(p.configPath)
 	if err != nil {
 		http.Error(w, "cannot read configuration", http.StatusInternalServerError)
 		return
 	}
-	targets := view(c)
-	repoJSON, _ := json.Marshal(targets.Repositories)
-	userJSON, _ := json.Marshal(targets.Users)
 	limit, offset := paging(r)
-	rows, err := p.db.QueryContext(r.Context(), targetRepositories, string(repoJSON), string(userJSON), search, status, limit+1, offset)
+	repos, err := p.targetRepositories(r.Context(), c, search, status, limit, offset)
 	if err != nil {
-		http.Error(w, "could not read targets", http.StatusInternalServerError)
-		return
-	}
-	defer rows.Close()
-	type repoTarget struct {
-		Owner      string `json:"owner"`
-		Name       string `json:"name"`
-		Source     string `json:"source"`
-		LastPolled string `json:"last_polled"`
-		LastSynced string `json:"last_synced"`
-		Status     string `json:"status"`
-	}
-	repos := []repoTarget{}
-	for rows.Next() {
-		var target repoTarget
-		if err := rows.Scan(&target.Owner, &target.Name, &target.Source, &target.LastPolled, &target.Status, &target.LastSynced); err != nil {
-			http.Error(w, "could not read targets", http.StatusInternalServerError)
-			return
-		}
-		repos = append(repos, target)
-	}
-	if rows.Err() != nil {
 		http.Error(w, "could not read targets", http.StatusInternalServerError)
 		return
 	}

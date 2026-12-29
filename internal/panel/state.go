@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"githubarchive/internal/config"
 	"githubarchive/internal/model"
 )
 
@@ -200,7 +199,7 @@ func (p *Server) finishState(r *http.Request, s *resolvedState, candidate string
 }
 
 func (p *Server) canonicalRepository(r *http.Request, owner, name string) (string, string) {
-	if c, err := config.LoadForEditing(p.configPath); err == nil {
+	if c, err := p.config.Load(p.configPath); err == nil {
 		for _, repo := range c.Repositories {
 			if strings.EqualFold(repo.Owner, owner) && strings.EqualFold(repo.Name, name) {
 				return repo.Owner, repo.Name

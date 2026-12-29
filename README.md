@@ -33,6 +33,35 @@ in that file or in the panel. A token is optional: set `GITHUB_TOKEN` in the
 launching environment if you need private access or higher API limits. See
 DOCKER.md for choosing a different host directory for the archive data.
 
+### Separate the database and project history
+
+Existing configurations keep everything in `data_root`. To put the databases
+on an SSD and history on an HDD, use the [Docker storage settings](DOCKER.md#separate-drives)
+or, for a host run, set both paths in the same YAML used by both programs.
+
+```yaml
+data_root: 'D:/GitHub Archive/history'
+database_root: 'C:/GitHub Archive/database'
+```
+
+- `data_root` contains `repos/` and `users/`, including Git objects, snapshots and logs.
+- `database_root` contains `archive.sqlite`, `credentials.sqlite` and their SQLite
+  sidecars. Use local storage that supports SQLite WAL locking. Relative paths
+  resolve from the working directory. The environment variable
+  `ARCHIVE_DATABASE_ROOT` overrides the YAML when set.
+
+**For an existing archive, stop both services before changing paths.** Back up
+the archive. Copy both databases and any matching `-wal`, `-shm` and `-journal`
+files together. Leave the history in place or copy the complete `repos/` and
+`users/` directories to the new history location. Restart both programs and
+check the paths under Targets, the totals, and an older snapshot. Keep the
+backup until verified. Changing configuration does not move files.
+
+The first startup builds indexes and exact counters from existing records.
+Allow time and free space for the indexes and temporary WAL. Subsequent
+updates happen within the collector's transactions. See [performance tests](PERFORMANCE.md)
+for measured costs and reproduction steps.
+
 ### Run without Docker
 
 The collector polls the repositories and users in a YAML configuration. It stores
@@ -261,8 +290,8 @@ The scanner does not silently fall back to Gitleaks or the old detector if Bette
 missing or fails. Jobs remain retryable and the panel shows unavailable-scanner
 guidance. A durable SQLite queue receives repository work from
 archived events and ref changes. Findings, scan queue, completed-commit tracking,
-and precision reviews are stored in `<data_root>/credentials.sqlite`, separately
-from events and ref history in `<data_root>/archive.sqlite`. Under the default
+and precision reviews are stored in `<database_root>/credentials.sqlite`, separately
+from events and ref history in `<database_root>/archive.sqlite`. Under the default
 Docker setup these are `data/credentials.sqlite` and `data/archive.sqlite`.
 On startup, it also backfills older archived
 repositories. Completed repository/commit pairs are recorded so they are not

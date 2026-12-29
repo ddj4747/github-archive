@@ -22,16 +22,16 @@ type repositoryOption struct {
 // are no longer monitored. Each subquery uses its own page limit.
 const optionQuery = `
 SELECT 'type', event_type, '' FROM (
-  SELECT DISTINCT event_type FROM activity_events WHERE event_type <> '' AND event_type LIKE ?1 ESCAPE '\'
+  SELECT event_type FROM panel_event_types WHERE event_type <> '' AND event_type LIKE ?1 ESCAPE '\'
   ORDER BY event_type LIMIT ?2 OFFSET ?3
 )
 UNION ALL SELECT 'user', actor, '' FROM (
-  SELECT DISTINCT login COLLATE NOCASE AS actor FROM activity_events WHERE login <> '' AND login LIKE ?1 ESCAPE '\'
+  SELECT login AS actor FROM panel_actors WHERE login <> '' AND login LIKE ?1 ESCAPE '\'
   ORDER BY actor LIMIT ?2 OFFSET ?3
 )
 UNION ALL SELECT 'repo', owner, name FROM (
-  SELECT DISTINCT repo_owner COLLATE NOCASE AS owner, repo_name COLLATE NOCASE AS name
-  FROM activity_events WHERE repo_owner <> '' AND repo_name <> ''
+  SELECT repo_owner AS owner, repo_name AS name
+  FROM panel_event_repos WHERE repo_owner <> '' AND repo_name <> ''
     AND (repo_owner || '/' || repo_name LIKE ?1 ESCAPE '\' OR repo_name LIKE ?1 ESCAPE '\')
   ORDER BY owner, name LIMIT ?2 OFFSET ?3
 )`

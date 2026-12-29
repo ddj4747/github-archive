@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"githubarchive/internal/model"
@@ -17,24 +18,31 @@ type Config struct {
 	TokenEnv     string
 	PollInterval time.Duration
 	DataRoot     string
+	DatabaseRoot string
 	Repositories []model.Repository
 	Users        []model.User
+	// ExplicitIntervals preserves the YAML spelling for panel edits. Keys
+	// are owner/name for repositories and login for users. Absent means inherited.
+	ExplicitIntervals map[string]string
 }
-type duration time.Duration
+type duration struct {
+	value time.Duration
+	text  string
+}
 
 func (d *duration) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.ScalarNode || (n.Tag != "!!str" && !(n.Tag == "!!int" && n.Value == "0")) {
 		return fmt.Errorf("interval must be a duration string")
 	}
 	if n.Value == "0" {
-		*d = 0
+		*d = duration{text: n.Value}
 		return nil
 	}
 	v, err := time.ParseDuration(n.Value)
 	if err != nil || v < 0 {
 		return fmt.Errorf("invalid poll interval")
 	}
-	*d = duration(v)
+	*d = duration{value: v, text: n.Value}
 	return nil
 }
 
@@ -56,6 +64,7 @@ type fileConfig struct {
 	TokenEnv     string       `yaml:"token_env"`
 	PollInterval duration     `yaml:"poll_interval"`
 	DataRoot     string       `yaml:"data_root"`
+	DatabaseRoot string       `yaml:"database_root"`
 	Repositories []repoConfig `yaml:"repositories"`
 	Users        []userConfig `yaml:"users"`
 }
@@ -90,8 +99,40 @@ func load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	return parse(b, os.Getenv("ARCHIVE_DATABASE_ROOT"))
+}
+
+// Loader avoids repeatedly decoding unchanged YAML on polling and refresh.
+// Compare the bytes so even same-size edits within one clock tick are seen.
+// Callers must treat the returned slices as read-only.
+type Loader struct {
+	mu       sync.Mutex
+	raw      []byte
+	override string
+	config   Config
+}
+
+func (l *Loader) Load(path string) (Config, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	override := os.Getenv("ARCHIVE_DATABASE_ROOT")
+	if l.raw != nil && bytes.Equal(raw, l.raw) && override == l.override {
+		return l.config, nil
+	}
+	c, err := parse(raw, override)
+	if err == nil {
+		l.raw, l.override, l.config = raw, override, c
+	}
+	return c, err
+}
+
+func parse(b []byte, override string) (Config, error) {
 	var node yaml.Node
-	if err = yaml.Unmarshal(b, &node); err != nil {
+	if err := yaml.Unmarshal(b, &node); err != nil {
 		return Config{}, fmt.Errorf("invalid configuration: %w", err)
 	}
 	if hasToken(&node) {
@@ -100,11 +141,11 @@ func load(path string) (Config, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	var f fileConfig
-	if err = dec.Decode(&f); err != nil {
+	if err := dec.Decode(&f); err != nil {
 		return Config{}, fmt.Errorf("invalid configuration: %w", err)
 	}
 	var extra yaml.Node
-	if err = dec.Decode(&extra); err != io.EOF {
+	if err := dec.Decode(&extra); err != io.EOF {
 		if err == nil {
 			return Config{}, fmt.Errorf("multiple configuration documents")
 		}
@@ -120,11 +161,21 @@ func load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid data_root: %w", err)
 	}
-	interval := time.Duration(f.PollInterval)
+	interval := f.PollInterval.value
 	if interval == 0 {
 		interval = model.DefaultPollInterval
 	}
-	c := Config{TokenEnv: f.TokenEnv, DataRoot: root, PollInterval: interval}
+	if strings.TrimSpace(override) != "" {
+		f.DatabaseRoot = override
+	}
+	dbRoot := root
+	if strings.TrimSpace(f.DatabaseRoot) != "" {
+		dbRoot, err = filepath.Abs(f.DatabaseRoot)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid database_root: %w", err)
+		}
+	}
+	c := Config{TokenEnv: f.TokenEnv, DataRoot: root, DatabaseRoot: dbRoot, PollInterval: interval, ExplicitIntervals: make(map[string]string)}
 	if len(f.Repositories) == 0 && len(f.Users) == 0 {
 		return Config{}, fmt.Errorf("at least one target is required")
 	}
@@ -138,7 +189,10 @@ func load(path string) (Config, error) {
 			return Config{}, fmt.Errorf("duplicate repository")
 		}
 		seen[key] = true
-		d := time.Duration(r.PollInterval)
+		if r.PollInterval.text != "" {
+			c.ExplicitIntervals[r.Owner+"/"+r.Name] = r.PollInterval.text
+		}
+		d := r.PollInterval.value
 		if d == 0 {
 			d = interval
 		}
@@ -154,7 +208,10 @@ func load(path string) (Config, error) {
 			return Config{}, fmt.Errorf("duplicate user")
 		}
 		seen[key] = true
-		d := time.Duration(u.PollInterval)
+		if u.PollInterval.text != "" {
+			c.ExplicitIntervals[u.Login] = u.PollInterval.text
+		}
+		d := u.PollInterval.value
 		if d == 0 {
 			d = interval
 		}

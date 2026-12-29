@@ -30,7 +30,7 @@ local archive data in that directory. The directory containing
 the config is mounted, so the panel can save edits atomically and the worker
 can reload them. Do not add a token to the YAML.
 
-The shared data directory contains `archive.sqlite` for events and ref history
+By default the shared data directory contains `archive.sqlite` for events and ref history
 and `credentials.sqlite` for credential findings, scan progress, reviews, and
 the scanner queue. No additional mount or configuration is needed. Older
 credential tables are migrated automatically when the updated service opens
@@ -68,7 +68,40 @@ Changing the path selects a different archive; it does not move existing data.
 To move an existing archive, stop both services, copy the entire old data
 directory to the new location, and keep a backup until you verify the copy.
 
-Then run:
+### Separate drives
+
+To split storage, put these settings in the project's `.env`. You can leave
+`ARCHIVE_DATA_DIR` at its existing value and move only the databases.
+
+```dotenv
+ARCHIVE_DATA_DIR='D:/GitHub Archive/history'
+ARCHIVE_DATABASE_DIR='C:/GitHub Archive/database'
+```
+
+Both containers mount the same history at `/workspace/data` and databases at
+`/workspace/database`. Keep `data_root: data` and omit `database_root` from
+`archive-config/config.yaml`. Compose sets the database path inside both
+containers when `ARCHIVE_DATABASE_DIR` is set. Without that setting the YAML
+takes effect and both databases default to the history directory as before.
+Use an SSD with local filesystem locking for SQLite. Keep both database
+files and their sidecars together.
+
+When splitting an **existing archive** follow these steps.
+
+1. Run `docker compose stop archive panel` in the old deployment and stop any
+   host processes using the data. Back up the entire archive while stopped.
+2. Copy `archive.sqlite`, `credentials.sqlite` and all their accompanying
+   `-wal`, `-shm` and `-journal` files, if present, to an empty SSD directory.
+   Leave `repos/` and `users/` in place if keeping the current history location.
+   Otherwise copy both trees, including hidden files, to the history drive.
+3. Set the paths above, then run `docker compose up -d --build` with the
+   collector's usual environment. The first open builds indexes on the SSD.
+   A missing primary database in the new directory while the old one is
+   still under `data_root` stops startup to prevent an accidental empty archive.
+4. Verify the event and ref totals, worker heartbeat, and a historical file
+   in the panel. Keep your original backup. Include both roots in future backups.
+
+### Start the services
 
 Stop any existing host archive worker and panel first. Running two workers
 against the same mirrors can race, and host and container processes should
@@ -85,7 +118,7 @@ docker compose up -d --build
 Open http://127.0.0.1:8765 on that machine. When provided, Compose forwards the
 token only to the archive process; it is visible to Docker administrators through normal
 container inspection. `docker compose down` preserves the bind-mounted archive
-directory. Both services need the same config directory and data directory.
+directory. Both services need the same config, data and database locations.
 Go image version can be overridden via
 `GO_VERSION` if needed.
 

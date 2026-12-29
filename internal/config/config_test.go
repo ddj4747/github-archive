@@ -98,3 +98,36 @@ func TestLoadDoesNotRequireToken(t *testing.T) {
 		t.Fatalf("default token environment: %+v, %v", got, err)
 	}
 }
+
+func TestDatabaseRootsAndConfigReload(t *testing.T) {
+	t.Setenv("ARCHIVE_DATABASE_ROOT", "")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	var loader Loader
+	loadConfig := func(extra string) Config {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("data_root: history\nusers: [{login: fixture}]\n"+extra), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := loader.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := loadConfig(""); got.DataRoot != got.DatabaseRoot {
+		t.Fatal("default changed")
+	}
+	for _, name := range []string{"ssd1", "ssd2"} {
+		got := loadConfig("database_root: " + name)
+		want, _ := filepath.Abs(name)
+		if got.DatabaseRoot != want || got.DatabaseRoot == got.DataRoot {
+			t.Fatalf("database root %s", got.DatabaseRoot)
+		}
+	}
+	t.Setenv("ARCHIVE_DATABASE_ROOT", "override")
+	got, err := loader.Load(path)
+	want, _ := filepath.Abs("override")
+	if err != nil || got.DatabaseRoot != want {
+		t.Fatalf("Compose override %q: %v", got.DatabaseRoot, err)
+	}
+}

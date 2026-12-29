@@ -56,31 +56,9 @@ func (p *Server) workers(w http.ResponseWriter, r *http.Request) {
 	if !onlyGet(w, r) {
 		return
 	}
-	now := time.Now().UTC()
-	p.statCache.mu.Lock()
-	cached, hit := p.statCache.entries["workers"]
-	p.statCache.mu.Unlock()
-	if !hit || now.Sub(cached.at) >= workersTTL {
-		result, err := p.computeWorkers(r.Context(), now)
-		if err != nil {
-			http.Error(w, "cannot read worker status", http.StatusInternalServerError)
-			return
-		}
-		body, err := json.Marshal(result)
-		if err != nil {
-			http.Error(w, "cannot read worker status", http.StatusInternalServerError)
-			return
-		}
-		cached = statisticsEntry{at: now, body: body}
-		p.statCache.mu.Lock()
-		if p.statCache.entries == nil {
-			p.statCache.entries = map[string]statisticsEntry{}
-		}
-		p.statCache.entries["workers"] = cached
-		p.statCache.mu.Unlock()
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(cached.body)
+	p.statCache.serve(w, r, "workers", workersTTL, "cannot read worker status", func(now time.Time) (any, error) {
+		return p.computeWorkers(r.Context(), now)
+	})
 }
 
 func (p *Server) computeWorkers(ctx context.Context, now time.Time) (workersStatus, error) {
@@ -121,15 +99,13 @@ func (p *Server) computeWorkers(ctx context.Context, now time.Time) (workersStat
 		WHERE c.owner=?1 AND c.name=?2 AND COALESCE(e.epoch,0)=(SELECT epoch FROM credential_scanner_state WHERE id=1)`); err != nil {
 		return out, err
 	}
-	if err := p.credentialDB.QueryRowContext(ctx, `SELECT count(*) FROM credential_commits c
-		LEFT JOIN credential_commit_epochs e ON e.commit_id=c.rowid
-		WHERE COALESCE(e.epoch,0)=(SELECT epoch FROM credential_scanner_state WHERE id=1)`).Scan(&out.Credentials.Commits); err != nil {
+	if err := p.credentialDB.QueryRowContext(ctx, store.CurrentScanCount).Scan(&out.Credentials.Commits); err != nil {
 		return out, err
 	}
 	if out.CommitUsers, err = readQueue(ctx, p.db, "commit_user_queue", `SELECT count(*) FROM commit_user_commits WHERE owner=?1 AND name=?2`); err != nil {
 		return out, err
 	}
-	if err := p.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM commit_user_commits),(SELECT count(*) FROM commit_user_pushes WHERE complete=0)`).
+	if err := p.db.QueryRowContext(ctx, `SELECT (SELECT commits FROM panel_totals),(SELECT count(*) FROM commit_user_pushes WHERE complete=0)`).
 		Scan(&out.CommitUsers.Commits, &out.PushesQueued); err != nil {
 		return out, err
 	}
@@ -139,10 +115,9 @@ func (p *Server) computeWorkers(ctx context.Context, now time.Time) (workersStat
 	default:
 		out.RefDates.Running = p.refIndexDone != nil
 	}
-	if err := p.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM ref_tip_dates),(SELECT count(*) FROM ref_changes c
-		LEFT JOIN ref_observations o USING(owner,name,ref_name,old_sha,new_sha)
+	if err := p.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM ref_tip_dates),(SELECT count(*) FROM ref_timeline t CROSS JOIN ref_changes c ON c.rowid=t.change_id
 		LEFT JOIN ref_tip_dates g ON g.owner=c.owner AND g.name=c.name AND g.sha=c.new_sha
-		WHERE c.new_sha<>'' AND o.detected_at IS NULL AND g.sha IS NULL)`).Scan(&out.RefDates.Indexed, &out.RefDates.Unresolved); err != nil {
+		WHERE c.new_sha<>'' AND t.source<>'observation' AND g.sha IS NULL)`).Scan(&out.RefDates.Indexed, &out.RefDates.Unresolved); err != nil {
 		return out, err
 	}
 

@@ -286,12 +286,24 @@ func (s *Store) syncCredentialOutbox(ctx context.Context) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	// Acknowledge a whole page with a single durable archive commit, after
+	// the independent scanner commit succeeds. A retry remains idempotent.
+	ackTx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer ackTx.Rollback()
+	stmt, err := ackTx.PrepareContext(ctx, `UPDATE credential_outbox SET dispatched_generation=?
+			WHERE owner=? AND name=? AND generation=?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 	for _, a := range acks {
 		// A source insert after our snapshot must remain undispatched.
-		if _, err := s.db.ExecContext(ctx, `UPDATE credential_outbox SET dispatched_generation=?
-			WHERE owner=? AND name=? AND generation=?`, a.generation, a.owner, a.name, a.generation); err != nil {
+		if _, err := stmt.ExecContext(ctx, a.generation, a.owner, a.name, a.generation); err != nil {
 			return fmt.Errorf("acknowledge credential repository: %w", err)
 		}
 	}
-	return nil
+	return ackTx.Commit()
 }
